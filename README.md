@@ -1,4 +1,4 @@
-# 🛡️ FortiCore Sentinel v2.0
+# 🛡️ FortiCore Sentinel 1.0 Beta
 
 **Gerador de Senhas Seguras & Cofre KeePass com 2FA**
 
@@ -8,7 +8,7 @@
 
 ## 📋 Sobre o Projeto
 
-FortiCore Sentinel é uma aplicação de segurança que combina geração criptográfica de senhas com um cofre seguro baseado no formato KeePass (.kdbx). A versão 2.0 representa uma completa reformulação com foco em segurança, usabilidade e compatibilidade com padrões da indústria.
+FortiCore Sentinel 1.0 Beta combina geração criptográfica de senhas com um cofre local KeePass (.kdbx), além de catálogo telefônico e galeria de imagens protegidos no próprio banco. Esta versão mantém a arquitetura e o formato KeePass existentes.
 
 ### ✨ Principais Características
 
@@ -16,7 +16,9 @@ FortiCore Sentinel é uma aplicação de segurança que combina geração cripto
 - 🛡️ **Criptografia AES-256**: Com Argon2 KDF para derivação de chaves
 - ✅ **Verificação HMAC**: Integridade dos dados garantida
 - 🔒 **2FA Obrigatório**: Autenticação de dois fatores com TOTP
-- 🎨 **Interface Moderna**: Design intuitivo com ttkbootstrap
+- 🎨 **Estilos visuais**: Aero Glass, Frutiger Aero, Windows 7 Basic e Windows Classic, com modos claro e escuro independentes
+- ☎ **Catálogo Telefônico**: importação VCF/CSV e QR vCard selecionado manualmente; dados armazenados como campos protegidos no KeePass
+- 🖼️ **Armazém de Imagens**: anexos binários protegidos dentro do KeePass, com prévia em memória e compressão opcional
 - 🔄 **Compatibilidade**: Funciona com KeePass, KeePassXC e apps móveis
 
 ## 🏗️ Estrutura do Projeto
@@ -25,6 +27,7 @@ FortiCore Sentinel é uma aplicação de segurança que combina geração cripto
 FortiCore-Sentinel/
 ├── main.py                          # Arquivo principal
 ├── requirements.txt                 # Dependências
+├── requirements-optional-qr.txt     # Decodificação opcional de QR offline
 ├── README.md                       # Este arquivo
 │
 ├── assets/                         # Módulos de funcionalidade
@@ -39,6 +42,7 @@ FortiCore-Sentinel/
 │
 ├── ui/                            # Interface gráfica
 │   ├── __init__.py
+│   ├── components/startup_splash.py # Verificações rápidas de inicialização
 │   ├── main_window.py             # Janela principal
 │   │
 │   ├── components/                # Componentes reutilizáveis
@@ -51,6 +55,8 @@ FortiCore-Sentinel/
 │       ├── password_generator_tab.py  # Gerador de senhas
 │       ├── vault_tab.py               # Cofre KeePass
 │       ├── security_tab.py            # Configurações de segurança
+│       ├── phone_catalog_tab.py       # Catálogo telefônico KeePass
+│       ├── image_gallery_tab.py       # Galeria de anexos KeePass
 │       └── about_tab.py               # Sobre o projeto
 │
 ├── utils/                         # Utilitários
@@ -58,7 +64,8 @@ FortiCore-Sentinel/
 │   └── caminhos.py               # Gerenciamento de caminhos (existente)
 │
 ├── img/                          # Imagens e ícones
-│   └── logo.ico                  # Ícone da aplicação
+│   ├── Mascote-Urso-logo.ico     # Ícone principal da aplicação
+│   └── logo.ico                  # Ícone legado (fallback)
 │
 └── cofre/                        # Pasta de dados (criada automaticamente)
     ├── forticore.kdbx            # Banco KeePass
@@ -67,6 +74,13 @@ FortiCore-Sentinel/
     ├── chave_2fa.txt             # Chave 2FA
     └── qrcode_ja_mostrado.flag   # Flag de configuração
 ```
+
+Os contatos, pastas e imagens permanecem dentro do arquivo KeePass. A
+documentação de armazenamento, recuperação e limitações está em
+[`docs/protected-storage-design.md`](docs/protected-storage-design.md).
+Para decodificar uma imagem de QR Code vCard, instale manualmente a dependência
+opcional com `pip install -r requirements-optional-qr.txt`. O programa não
+baixa nem instala pacotes durante a inicialização.
 
 ## 🚀 Instalação e Configuração
 
@@ -99,6 +113,41 @@ python main.py
 1. **Configurar 2FA**: Na primeira execução, será exibido um QR Code para configurar o Google Authenticator
 2. **Criar Senha Mestra**: Defina uma senha forte para proteger seu cofre
 3. **Começar a Usar**: Gere senhas e salve no cofre seguro!
+
+### Aparência e recursos do Windows
+
+Em **Configurações → Estilo Visual**, escolha um dos quatro estilos. A escolha é aplicada imediatamente e salva independentemente do modo **Claro/Escuro**. A barra superior usa gradientes e reflexos desenhados para evocar o vidro Aero; o Tkinter não oferece transparência seletiva confiável para essa barra, então o aplicativo não torna a janela inteira translúcida.
+
+As miniaturas do **Aero Peek**, o encaixe do **Aero Snap** e o **Aero Shake** permanecem sob controle nativo do Windows. O FortiCore não simula esses recursos; miniaturas nativas podem refletir o conteúdo visível da janela.
+
+Em **Configurações → Efeitos Sonoros**, é possível ativar/desativar os sons e testar a prévia de cada evento. O app procura WAVs PCM em `%WINDIR%\Media`; não copia nem redistribui áudio do Windows. Arquivos pessoais opcionais e o mapeamento de eventos estão documentados em [assets/sounds/windows7/README.md](./assets/sounds/windows7/README.md). A reprodução usa o volume do sistema, pois `winsound` não oferece controle de ganho por arquivo.
+
+### Piloto de migração para Qt Widgets
+
+O piloto PySide6 pode ser aberto com `python run_qt_pilot.pyw`. Ele integra o cofre
+KeePass e a página Segurança aos serviços existentes: senha mestra Argon2id,
+autenticação TOTP, verificação HMAC fail-closed, CRUD/pesquisa, campos
+personalizados protegidos, limpeza temporizada da área de transferência, bloqueio
+por inatividade e backup/restauração verificados. Senhas e campos protegidos ficam
+ocultos por padrão. O Catálogo Telefônico Qt também foi integrado ao mesmo `.kdbx`,
+em um grupo próprio, com contatos de múltiplos telefones, pesquisa, categorias,
+importação VCF/CSV com pré-visualização, exportação explícita e QR Code limitado aos
+campos selecionados. Arquivos exportados e QR Codes podem expor dados pessoais.
+O Armazenamento de Imagens ainda está pendente no piloto. `run.pyw` permanece o
+lançamento estável; a interface Qt ainda é experimental e não substitui a versão
+principal. Não execute os dois lançadores simultaneamente, pois eles podem acessar
+o mesmo cofre.
+
+Os fluxos Qt usam diálogos Qt e não carregam a interface Tkinter no processo do
+piloto. Os serviços de autenticação e KeePass existentes continuam responsáveis
+pelos formatos e mecanismos de segurança. A suíte cobre os cofres de teste
+descartáveis; a validação de equivalência completa com a interface estável ainda
+está pendente.
+
+A barra de título do piloto é nativa do Windows para manter Alt+F4, foco, encaixe e
+redimensionamento. Aero Glass é uma representação Qt por gradientes e superfícies,
+não uma promessa de transparência Aero real. A identidade escolhida é armazenada em
+`qt_visual_style` sem alterar a preferência visual legada.
 
 ## 🔧 Migração do Sistema Anterior
 

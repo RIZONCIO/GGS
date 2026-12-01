@@ -1,7 +1,6 @@
 import tkinter as tk
-import ttkbootstrap as ttkb
+from tkinter import messagebox
 from ui.main_window import MainWindow
-from utils.caminhos import get_pasta_cofre
 
 
 def main():
@@ -10,10 +9,21 @@ def main():
         app.run()
     except Exception as e:
         print(f"Erro ao iniciar aplicação: {e}")
-        root = tk.Tk()
-        root.withdraw()
-        tk.messagebox.showerror("Erro", f"Erro ao iniciar FortiCore Sentinel:\n{e}")
-        root.destroy()
+        root = tk._default_root
+        try:
+            if root is not None and root.winfo_exists():
+                messagebox.showerror(
+                    "Erro",
+                    f"Erro ao iniciar FortiCore Sentinel:\n{e}",
+                    parent=root,
+                )
+            else:
+                messagebox.showerror(
+                    "Erro", f"Erro ao iniciar FortiCore Sentinel:\n{e}"
+                )
+        finally:
+            if root is not None and root.winfo_exists():
+                root.destroy()
 
 
 if __name__ == "__main__":

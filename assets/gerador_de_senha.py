@@ -1,4 +1,4 @@
-import random
+import secrets
 import string
 
 
@@ -11,53 +11,73 @@ def remover_repetidos(s):
 
 
 def generate_password(
-    keyword,
-    custom_password,
-    uppercase_var,
-    lowercase_var,
-    numbers_var,
-    symbols_var,
-    remove_duplicates,
-    password_length,
+    keyword="",
+    custom_password=True,
+    uppercase_var=True,
+    lowercase_var=True,
+    numbers_var=True,
+    symbols_var=True,
+    remove_duplicates=False,
+    password_length=12,
 ):
-    # Monta o conjunto de caracteres permitidos
-    if custom_password:
-        allowed_chars = ""
-        if uppercase_var:
-            allowed_chars += string.ascii_uppercase
-        if lowercase_var:
-            allowed_chars += string.ascii_lowercase
-        if numbers_var:
-            allowed_chars += string.digits
-        if symbols_var:
-            allowed_chars += string.punctuation
+    if not isinstance(password_length, int) or isinstance(password_length, bool):
+        raise ValueError("O comprimento da senha deve ser um número inteiro.")
+    if password_length < 1:
+        raise ValueError("O comprimento da senha deve ser maior que zero.")
 
-        if not allowed_chars:
-            return (
-                "Por favor, selecione pelo menos uma opção de personalização de senha."
-            )
+    if custom_password:
+        allowed = []
+        if uppercase_var:
+            allowed.append(string.ascii_uppercase)
+        if lowercase_var:
+            allowed.append(string.ascii_lowercase)
+        if numbers_var:
+            allowed.append(string.digits)
+        if symbols_var:
+            allowed.append(string.punctuation)
+        allowed_chars = "".join(allowed)
     else:
         allowed_chars = string.ascii_letters + string.digits + string.punctuation
 
-    # Calcula a metade do tamanho base da senha (sem contar a keyword)
-    metade = password_length // 2
+    if not allowed_chars:
+        raise ValueError("Selecione ao menos um conjunto de caracteres.")
 
-    # Se existir keyword → senha = random + keyword + random
-    if keyword:
-        # Parte antes e depois da keyword
-        random_chars_start = "".join(random.choices(allowed_chars, k=metade))
-        random_chars_end = "".join(
-            random.choices(allowed_chars, k=password_length - metade)
+    keyword = str(keyword or "")
+    if len(keyword) > password_length:
+        raise ValueError(
+            "A palavra escolhida é maior que o comprimento definido. "
+            "Aumente o comprimento ou encurte a palavra."
         )
-        password = f"{random_chars_start}{keyword}{random_chars_end}"
-    else:
-        # Sem keyword → senha totalmente aleatória
-        password = "".join(random.choices(allowed_chars, k=password_length))
+    if keyword and password_length - len(keyword) < 2:
+        raise ValueError(
+            "A senha precisa ter ao menos um caractere aleatório antes e depois "
+            "da palavra. Aumente o comprimento ou encurte a palavra."
+        )
 
-    # Remove duplicados, se necessário
     if remove_duplicates:
-        password = remover_repetidos(password)
-        while len(password) < (password_length + len(keyword)):
-            password += random.choice(allowed_chars)
+        if len(set(keyword)) != len(keyword):
+            raise ValueError(
+                "A palavra escolhida contém caracteres repetidos. "
+                "Escolha outra palavra ou desative a opção de não repetir."
+            )
+        available = [char for char in remover_repetidos(allowed_chars) if char not in keyword]
+        random_length = password_length - len(keyword)
+        if random_length > len(available):
+            raise ValueError(
+                "O comprimento solicitado excede os caracteres únicos disponíveis "
+                "com a opção de não repetir caracteres."
+            )
 
-    return password
+        selected = []
+        pool = list(available)
+        for _ in range(random_length):
+            index = secrets.randbelow(len(pool))
+            selected.append(pool.pop(index))
+        random_part = "".join(selected)
+        split_at = random_length // 2
+        return f"{random_part[:split_at]}{keyword}{random_part[split_at:]}"
+
+    random_length = password_length - len(keyword)
+    random_part = "".join(secrets.choice(allowed_chars) for _ in range(random_length))
+    split_at = random_length // 2
+    return f"{random_part[:split_at]}{keyword}{random_part[split_at:]}"

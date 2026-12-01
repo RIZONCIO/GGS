@@ -7,76 +7,71 @@ from PIL import Image, ImageTk
 import ttkbootstrap as ttkb
 from ttkbootstrap.constants import *
 from utils.caminhos import get_pasta_cofre
+from ui.theme_manager import center_window
+from ui.components.scrollable_frame import ScrollableFrame
+from core.authentication_service import (
+    get_or_create_totp_secret,
+    hash_master_password,
+    is_first_setup,
+    read_vault_configuration,
+    save_vault_configuration,
+    verify_master_password,
+    verify_totp_code,
+)
 
 pasta_cofre = get_pasta_cofre()
 ARQUIVO_CHAVE = os.path.join(pasta_cofre, "chave_2fa.txt")
 ARQUIVO_CONFIG = os.path.join(pasta_cofre, "config_cofre.txt")
 ARQUIVO_SENHA = os.path.join(pasta_cofre, "senha_mestre.txt")  # Para salvar senha hash
+ARQUIVO_SENHA_BAK = os.path.join(pasta_cofre, "senha_mestre.txt.bak")
 SESSAO_ATIVA = False
 
 if not os.path.exists(pasta_cofre):
     os.makedirs(pasta_cofre)
 
 
+def _get_or_create_master_window(master_window=None):
+    if master_window is not None:
+        return master_window, False
+
+    existing_root = tk._default_root
+    if existing_root is not None:
+        return existing_root, False
+
+    master_window = tk.Tk()
+    master_window.withdraw()
+    return master_window, True
+
+
 def gerar_ou_obter_chave():
-    """Gera ou obtém chave 2FA existente"""
-    if os.path.exists(ARQUIVO_CHAVE):
-        with open(ARQUIVO_CHAVE, "r") as f:
-            return f.read()
-    else:
-        chave = pyotp.random_base32()
-        with open(ARQUIVO_CHAVE, "w") as f:
-            f.write(chave)
-        return chave
+    """Gera ou obtém chave 2FA existente de forma segura"""
+    return get_or_create_totp_secret(ARQUIVO_CHAVE, is_primeira_configuracao)
 
 
 def salvar_config_cofre(nome_cofre, senha_hash=None):
     """Salva configurações do cofre"""
-    config_data = f"nome_cofre={nome_cofre}\nconfigurado=true"
-    with open(ARQUIVO_CONFIG, "w") as f:
-        f.write(config_data)
-
-    # Salvar hash da senha se fornecido
-    if senha_hash:
-        with open(ARQUIVO_SENHA, "w") as f:
-            f.write(senha_hash)
+    save_vault_configuration(ARQUIVO_CONFIG, ARQUIVO_SENHA, nome_cofre, senha_hash)
 
 
 def obter_config_cofre():
     """Obtém configurações salvas do cofre"""
-    if os.path.exists(ARQUIVO_CONFIG):
-        config = {}
-        with open(ARQUIVO_CONFIG, "r") as f:
-            for linha in f.readlines():
-                if "=" in linha:
-                    chave, valor = linha.strip().split("=", 1)
-                    config[chave] = valor
-        return config
-    return {}
+    return read_vault_configuration(ARQUIVO_CONFIG)
 
 
 def is_primeira_configuracao():
     """Verifica se é a primeira vez que o usuário está configurando"""
-    config = obter_config_cofre()
-    return config.get("configurado") != "true"
+    db_kdbx = os.path.join(pasta_cofre, "forticore.kdbx")
+    return is_first_setup(ARQUIVO_CONFIG, db_kdbx)
 
 
 def hash_senha(senha):
-    """Cria hash simples da senha (você pode usar bcrypt para mais segurança)"""
-    import hashlib
-
-    return hashlib.sha256(senha.encode()).hexdigest()
+    """Cria hash robusto da senha usando Argon2id com sal aleatório"""
+    return hash_master_password(senha)
 
 
 def verificar_senha(senha):
-    """Verifica se a senha está correta"""
-    if not os.path.exists(ARQUIVO_SENHA):
-        return False
-
-    with open(ARQUIVO_SENHA, "r") as f:
-        senha_salva = f.read()
-
-    return hash_senha(senha) == senha_salva
+    """Verifica se a senha está correta com suporte a Argon2id e compatibilidade reversível para SHA-256 legado"""
+    return verify_master_password(senha, ARQUIVO_SENHA, ARQUIVO_SENHA_BAK)
 
 
 class ConfiguradorCofre:
@@ -93,21 +88,18 @@ class ConfiguradorCofre:
         self.janela = ttkb.Toplevel(master)
         self.janela.title("🔒 FortiCore - Autenticação")
 
-        # CORREÇÃO: Apenas duas interfaces - removida a interface intermediária
+        # CORREÇÃO: Apenas duas interfaces - com dimensionamento responsivo e centralização Aero
         if self.apenas_2fa:
-            self.janela.geometry("350x200")
+            self.janela.minsize(400, 280)
+            self.janela.resizable(True, True)
+            center_window(self.janela, 440, 320, parent=master)
         else:  # primeira_config
-            self.janela.geometry("700x850")
+            self.janela.minsize(500, 480)
+            self.janela.resizable(True, True)
+            center_window(self.janela, 620, 680, parent=master)
 
-        self.janela.resizable(False, False)
-        self.janela.transient(master)
+        self.janela.transient(master.winfo_toplevel())
         self.janela.grab_set()
-
-        # Centralizar janela
-        self.janela.update_idletasks()
-        x = (self.janela.winfo_screenwidth() - self.janela.winfo_width()) // 2
-        y = (self.janela.winfo_screenheight() - self.janela.winfo_height()) // 2
-        self.janela.geometry(f"+{x}+{y}")
 
         # Variáveis
         self.senha_var = tk.StringVar()
@@ -194,50 +186,54 @@ class ConfiguradorCofre:
         self.janela.bind("<Return>", lambda e: self.confirmar_2fa())
 
     def criar_interface_inicial(self):
-        """Interface para primeira configuração completa"""
-        main_frame = ttkb.Frame(self.janela)
-        main_frame.pack(fill="both", expand=True, padx=20, pady=15)
+        """Interface para primeira configuração completa com layout rolável responsivo"""
+        main_frame = ttkb.Frame(self.janela, padding=16)
+        main_frame.pack(fill="both", expand=True)
 
         # Título principal
         titulo = ttkb.Label(
             main_frame,
             text="🔒 Configuração Inicial do Cofre",
-            font=("Segoe UI", 16, "bold"),
+            font=("Segoe UI", 15, "bold"),
             bootstyle="primary",
         )
-        titulo.pack(pady=(0, 20))
+        titulo.pack(pady=(0, 10))
+
+        # Container rolável para evitar cortes em qualquer resolução ou DPI
+        scroll = ScrollableFrame(main_frame)
+        scroll.pack(fill="both", expand=True, pady=(0, 10))
+        scroll_content = scroll.content
 
         # Frame para configurações
         config_frame = ttkb.LabelFrame(
-            main_frame, text="Configurações Básicas", padding=15
+            scroll_content, text="Configurações Básicas", padding=14
         )
-        config_frame.pack(fill="x", pady=(0, 15))
+        config_frame.pack(fill="x", expand=True, pady=(0, 12))
 
         # Nome do cofre
         ttkb.Label(
             config_frame, text="Nome do seu Cofre:", font=("Segoe UI", 10, "bold")
-        ).pack(anchor="w", pady=(0, 5))
+        ).pack(anchor="w", pady=(0, 4))
 
         nome_entry = ttkb.Entry(
             config_frame,
             textvariable=self.nome_cofre_var,
-            font=("Segoe UI", 11),
-            width=40,
+            font=("Segoe UI", 10),
         )
-        nome_entry.pack(fill="x", pady=(0, 15))
+        nome_entry.pack(fill="x", pady=(0, 12))
 
         # Senha mestre
         ttkb.Label(
             config_frame,
             text="Senha Mestre (mínimo 8 caracteres):",
             font=("Segoe UI", 10, "bold"),
-        ).pack(anchor="w", pady=(0, 5))
+        ).pack(anchor="w", pady=(0, 4))
 
         senha_frame = ttkb.Frame(config_frame)
         senha_frame.pack(fill="x", pady=(0, 10))
 
         self.senha_entry = ttkb.Entry(
-            senha_frame, textvariable=self.senha_var, font=("Segoe UI", 11), show="*"
+            senha_frame, textvariable=self.senha_var, font=("Segoe UI", 10), show="*"
         )
         self.senha_entry.pack(side="left", fill="x", expand=True)
 
@@ -253,15 +249,15 @@ class ConfiguradorCofre:
         # Confirmar senha
         ttkb.Label(
             config_frame, text="Confirmar Senha Mestre:", font=("Segoe UI", 10, "bold")
-        ).pack(anchor="w", pady=(0, 5))
+        ).pack(anchor="w", pady=(0, 4))
 
         confirma_frame = ttkb.Frame(config_frame)
-        confirma_frame.pack(fill="x", pady=(0, 10))
+        confirma_frame.pack(fill="x")
 
         self.confirma_entry = ttkb.Entry(
             confirma_frame,
             textvariable=self.confirma_senha_var,
-            font=("Segoe UI", 11),
+            font=("Segoe UI", 10),
             show="*",
         )
         self.confirma_entry.pack(side="left", fill="x", expand=True)
@@ -277,27 +273,27 @@ class ConfiguradorCofre:
 
         # Frame para 2FA
         tfa_frame = ttkb.LabelFrame(
-            main_frame, text="Configuração 2FA (Autenticação em 2 Fatores)", padding=15
+            scroll_content, text="Configuração 2FA (Autenticação em 2 Fatores)", padding=14
         )
-        tfa_frame.pack(fill="both", expand=True, pady=(0, 15))
+        tfa_frame.pack(fill="both", expand=True)
 
         # Instruções
         instrucoes = ttkb.Label(
             tfa_frame,
-            text="1. Instale o Google Authenticator no seu celular\n2. Escaneie o QR Code abaixo\n3. Digite o código de 6 dígitos gerado",
+            text="1. Instale o Google Authenticator ou similar no seu celular\n2. Escaneie o QR Code abaixo\n3. Digite o código de 6 dígitos gerado",
             font=("Segoe UI", 9),
             justify="left",
         )
-        instrucoes.pack(anchor="w", pady=(0, 15))
+        instrucoes.pack(anchor="w", pady=(0, 10))
 
         # QR Code (será gerado após preencher nome)
         self.qr_frame = ttkb.Frame(tfa_frame)
-        self.qr_frame.pack(fill="x", pady=(0, 15))
+        self.qr_frame.pack(fill="x", pady=(0, 10))
 
         self.qr_label = ttkb.Label(
             self.qr_frame,
             text="Preencha o nome do cofre para gerar o QR Code",
-            font=("Segoe UI", 10, "italic"),
+            font=("Segoe UI", 9, "italic"),
             bootstyle="secondary",
         )
         self.qr_label.pack()
@@ -325,7 +321,7 @@ class ConfiguradorCofre:
         # Validação do código 2FA
         codigo_entry.bind("<KeyRelease>", self.validar_codigo_2fa)
 
-        # Botões
+        # Barra de Botões Pinned no Rodapé da Janela (NUNCA oculta por rolagem)
         btn_frame = ttkb.Frame(main_frame)
         btn_frame.pack(fill="x", pady=(10, 0))
 
@@ -343,7 +339,7 @@ class ConfiguradorCofre:
             text="Configurar Cofre",
             command=self.configurar_cofre,
             bootstyle="success",
-            width=15,
+            width=16,
             state="disabled",
         )
         self.configurar_btn.pack(side="right")
@@ -435,19 +431,18 @@ class ConfiguradorCofre:
         codigo = event.widget.get()
         # Remover caracteres não numéricos
         codigo_limpo = "".join(c for c in codigo if c.isdigit())
+        if len(codigo_limpo) > 6:
+            codigo_limpo = codigo_limpo[:6]
 
         if codigo != codigo_limpo:
             event.widget.delete(0, tk.END)
             event.widget.insert(0, codigo_limpo)
 
-        # Limitar a 6 dígitos
-        if len(codigo_limpo) > 6:
-            event.widget.delete(6, tk.END)
-
     def verificar_codigo_2fa(self, *args):
         """Verifica se código 2FA está completo (apenas para interface minimalista)"""
         if hasattr(self, "confirmar_btn"):
-            codigo_ok = len(self.codigo_2fa_var.get()) == 6
+            codigo_limpo = "".join(c for c in self.codigo_2fa_var.get() if c.isdigit())
+            codigo_ok = len(codigo_limpo) == 6
             if codigo_ok:
                 self.confirmar_btn.config(state="normal")
             else:
@@ -458,7 +453,8 @@ class ConfiguradorCofre:
         nome_ok = len(self.nome_cofre_var.get().strip()) >= 3
         senha_ok = len(self.senha_var.get()) >= 8
         confirma_ok = self.senha_var.get() == self.confirma_senha_var.get() and senha_ok
-        codigo_ok = len(self.codigo_2fa_var.get()) == 6
+        codigo_limpo = "".join(c for c in self.codigo_2fa_var.get() if c.isdigit())
+        codigo_ok = len(codigo_limpo) == 6
 
         if nome_ok and senha_ok and confirma_ok and codigo_ok:
             self.configurar_btn.config(state="normal")
@@ -467,19 +463,25 @@ class ConfiguradorCofre:
 
     def confirmar_2fa(self):
         """Confirma apenas código 2FA (para interface minimalista)"""
-        codigo = self.codigo_2fa_var.get()
+        codigo_bruto = self.codigo_2fa_var.get()
+        codigo = "".join(c for c in codigo_bruto if c.isdigit())
 
         if len(codigo) != 6:
-            messagebox.showerror("Erro", "Código 2FA deve ter 6 dígitos!")
+            messagebox.showerror("Erro", "Código 2FA deve ter 6 dígitos numéricos!")
             return
 
         # Verificar código 2FA
-        totp = pyotp.TOTP(self.chave_2fa)
-        if not totp.verify(codigo, valid_window=1):
-            messagebox.showerror("Erro", "Código 2FA inválido ou expirado!")
+        try:
+            if not verify_totp_code(self.chave_2fa, codigo):
+                messagebox.showerror("Erro", "Código 2FA inválido ou expirado!")
+                return
+        except Exception as e:
+            messagebox.showerror("Erro", f"Falha na validação 2FA: {str(e)}")
             return
 
         # Sucesso na verificação 2FA
+        global SESSAO_ATIVA
+        SESSAO_ATIVA = True
         self.resultado = {"codigo_verificado": True, "autenticado": True}
         self.janela.destroy()
 
@@ -488,7 +490,8 @@ class ConfiguradorCofre:
         nome = self.nome_cofre_var.get().strip()
         senha = self.senha_var.get()
         confirma = self.confirma_senha_var.get()
-        codigo = self.codigo_2fa_var.get()
+        codigo_bruto = self.codigo_2fa_var.get()
+        codigo = "".join(c for c in codigo_bruto if c.isdigit())
 
         # Validações
         if len(nome) < 3:
@@ -506,16 +509,19 @@ class ConfiguradorCofre:
             return
 
         if len(codigo) != 6:
-            messagebox.showerror("Erro", "Código 2FA deve ter 6 dígitos!")
+            messagebox.showerror("Erro", "Código 2FA deve ter 6 dígitos numéricos!")
             return
 
         # Verificar código 2FA
-        totp = pyotp.TOTP(self.chave_2fa)
-        if not totp.verify(codigo, valid_window=1):
-            messagebox.showerror("Erro", "Código 2FA inválido ou expirado!")
+        try:
+            if not verify_totp_code(self.chave_2fa, codigo):
+                messagebox.showerror("Erro", "Código 2FA inválido ou expirado!")
+                return
+        except Exception as e:
+            messagebox.showerror("Erro", f"Falha na validação 2FA: {str(e)}")
             return
 
-        # Salvar configurações com hash da senha
+        # Salvar configurações com hash Argon2id da senha
         salvar_config_cofre(nome, hash_senha(senha))
 
         # Sucesso
@@ -554,17 +560,12 @@ def verificar_2fa_gui(master_window=None):
     if SESSAO_ATIVA:
         return True
 
-    # Usar janela principal ou criar uma temporária
-    if master_window is None:
-        master_window = tk.Tk()
-        master_window.withdraw()  # Ocultar janela temporária
-        temp_master = True
-    else:
-        temp_master = False
+    master_window, temp_master = _get_or_create_master_window(master_window)
 
     try:
-        # CORREÇÃO: Sempre usar a configuração inicial se não estiver configurado
-        configurador = ConfiguradorCofre(master_window, apenas_2fa=False)
+        # Se for cofre existente, abre apenas verificação 2FA sem forçar reconfiguração
+        usar_apenas_2fa = not is_primeira_configuracao()
+        configurador = ConfiguradorCofre(master_window, apenas_2fa=usar_apenas_2fa)
 
         # Aguardar resultado
         configurador.janela.wait_window()
@@ -574,7 +575,12 @@ def verificar_2fa_gui(master_window=None):
         if temp_master:
             master_window.destroy()
 
-        return resultado is not None and resultado.get("autenticado", False)
+        autenticado = resultado is not None and (
+            resultado.get("autenticado", False) or resultado.get("codigo_verificado", False)
+        )
+        if autenticado:
+            SESSAO_ATIVA = True
+        return autenticado
 
     except Exception as e:
         if temp_master:
@@ -583,17 +589,14 @@ def verificar_2fa_gui(master_window=None):
         return False
 
 
-def verificar_apenas_2fa(master_window=None):
-    """Função NOVA para verificar apenas código 2FA (sem senha mestre)"""
-    # Não verificar se sessão já está ativa, sempre pedir 2FA quando necessário
+def verificar_apenas_2fa(master_window=None, forcar=False):
+    """Função para verificar código 2FA (respeita sessão ativa, a menos que forcar=True)"""
+    global SESSAO_ATIVA
 
-    # Usar janela principal ou criar uma temporária
-    if master_window is None:
-        master_window = tk.Tk()
-        master_window.withdraw()  # Ocultar janela temporária
-        temp_master = True
-    else:
-        temp_master = False
+    if not forcar and SESSAO_ATIVA:
+        return True
+
+    master_window, temp_master = _get_or_create_master_window(master_window)
 
     try:
         # Criar configurador apenas para 2FA
@@ -607,7 +610,12 @@ def verificar_apenas_2fa(master_window=None):
         if temp_master:
             master_window.destroy()
 
-        return resultado is not None and resultado.get("codigo_verificado", False)
+        sucesso = resultado is not None and (
+            resultado.get("codigo_verificado", False) or resultado.get("autenticado", False)
+        )
+        if sucesso:
+            SESSAO_ATIVA = True
+        return sucesso
 
     except Exception as e:
         if temp_master:
@@ -616,17 +624,88 @@ def verificar_apenas_2fa(master_window=None):
         return False
 
 
+def solicitar_senha_mestre_dialog(parent=None):
+    """Diálogo com visual Windows 7 Aero para solicitação de senha mestre"""
+    root, temp_root = _get_or_create_master_window(parent)
+
+    dialog = ttkb.Toplevel(root)
+    dialog.title("Autenticação — FortiCore Sentinel")
+    dialog.minsize(400, 260)
+    dialog.resizable(True, True)
+    center_window(dialog, 460, 300, parent=root)
+    dialog.transient(root.winfo_toplevel())
+    dialog.grab_set()
+
+    entered_password = [None]
+
+    frame = ttkb.Frame(dialog, padding=20)
+    frame.pack(fill="both", expand=True)
+
+    ttkb.Label(
+        frame,
+        text="🔐 Autenticação do Cofre",
+        font=("Segoe UI", 12, "bold"),
+        bootstyle="primary",
+    ).pack(anchor="w", pady=(0, 6))
+
+    ttkb.Label(
+        frame,
+        text="Digite sua senha mestre para desbloquear o cofre:",
+        font=("Segoe UI", 9),
+    ).pack(anchor="w", pady=(0, 10))
+
+    pass_box = ttkb.Frame(frame)
+    pass_box.pack(fill="x", pady=(0, 15))
+
+    pass_var = tk.StringVar()
+    entry = ttkb.Entry(pass_box, textvariable=pass_var, font=("Consolas", 11), show="*")
+    entry.pack(side="left", fill="x", expand=True)
+
+    def toggle():
+        if entry.cget("show") == "":
+            entry.configure(show="*")
+            eye.configure(text="👁️")
+        else:
+            entry.configure(show="")
+            eye.configure(text="🔒")
+
+    eye = ttkb.Button(pass_box, text="👁️", width=3, command=toggle, bootstyle="outline-secondary")
+    eye.pack(side="left", padx=(5, 0))
+
+    def on_ok(event=None):
+        entered_password[0] = pass_var.get()
+        dialog.destroy()
+
+    def on_cancel(event=None):
+        dialog.destroy()
+
+    btn_box = ttkb.Frame(frame)
+    btn_box.pack(fill="x")
+
+    ttkb.Button(
+        btn_box, text="Desbloquear", command=on_ok, bootstyle="primary", width=14
+    ).pack(side="right")
+    ttkb.Button(
+        btn_box, text="Cancelar", command=on_cancel, bootstyle="secondary", width=10
+    ).pack(side="right", padx=(0, 8))
+
+    entry.focus()
+    dialog.bind("<Return>", on_ok)
+    dialog.bind("<Escape>", on_cancel)
+
+    dialog.wait_window()
+    if temp_root:
+        root.destroy()
+
+    return entered_password[0]
+
+
 def obter_senha_mestre(master_window=None):
-    """NOVA: Obtém senha mestre configurada (para uso no KeePassManager)"""
-    # CORREÇÃO: Se já está configurado, usar interface apenas_2fa, se não, usar inicial
+    """Obtém senha mestre configurada com interface integrada Aero"""
+    # Se já está configurado, usar interface apenas_2fa, se não, usar inicial
     if is_primeira_configuracao():
         # Primeira configuração - usar interface completa
-        if master_window is None:
-            master_window = tk.Tk()
-            master_window.withdraw()
-            temp_master = True
-        else:
-            temp_master = False
+        master_window, temp_master = _get_or_create_master_window(master_window)
 
         try:
             configurador = ConfiguradorCofre(master_window, apenas_2fa=False)
@@ -647,20 +726,16 @@ def obter_senha_mestre(master_window=None):
                 master_window.destroy()
             return None
     else:
-        # Já configurado - pedir apenas 2FA e retornar senha salva
+        # Já configurado - pedir apenas 2FA e solicitar senha de desbloqueio
         if verificar_apenas_2fa(master_window):
-            # Usuário passou no 2FA, agora precisamos da senha salva
-            # Vamos pedir a senha via dialog simples
-            from tkinter import simpledialog
-
-            senha = simpledialog.askstring(
-                "Senha Mestre", "Digite sua senha mestre:", show="*"
-            )
+            senha = solicitar_senha_mestre_dialog(master_window)
 
             if senha and verificar_senha(senha):
                 return senha
+            elif senha is not None:
+                messagebox.showerror("Erro de Autenticação", "Senha mestre incorreta!", parent=master_window)
+                return None
             else:
-                messagebox.showerror("Erro", "Senha incorreta!")
                 return None
         else:
             return None
@@ -668,7 +743,7 @@ def obter_senha_mestre(master_window=None):
 
 def resetar_configuracao():
     """Reseta configuração para primeira vez (função de utilidade)"""
-    arquivos_config = [ARQUIVO_CONFIG, ARQUIVO_CHAVE, ARQUIVO_SENHA]
+    arquivos_config = [ARQUIVO_CONFIG, ARQUIVO_CHAVE, ARQUIVO_SENHA, ARQUIVO_SENHA_BAK]
 
     for arquivo in arquivos_config:
         if os.path.exists(arquivo):
