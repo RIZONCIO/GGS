@@ -8,12 +8,16 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, QUrl, Signal, Slot, 
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QProgressBar,
+    QScrollArea,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -30,6 +34,13 @@ from utils.hibp_client import (
     HibpError,
     HibpSubscription,
 )
+from utils.xposedornot_client import (
+    XonBreachResult,
+    XonError,
+    XposedOrNotClient,
+)
+from core.environment_inspector.coordinator import EnvironmentInspector
+from core.environment_inspector.report_manager import EnvironmentReportManager, ReportStorageError
 
 HIBP_API_KEY_URL = "https://haveibeenpwned.com/API/Key"
 HIBP_API_DOCUMENTATION_URL = "https://haveibeenpwned.com/API/v3"
@@ -57,7 +68,7 @@ class _HibpWorker(QRunnable):
     def run(self):
         try:
             result = self.action()
-        except (HibpError, CredentialStoreUnavailable) as error:
+        except (HibpError, XonError, CredentialStoreUnavailable) as error:
             self.signals.completed.emit(self.operation, None, error)
         except Exception as error:
             _LOGGER.error(
@@ -76,6 +87,32 @@ class _HibpWorker(QRunnable):
             self.signals.completed.emit(self.operation, result, None)
 
 
+class _InspectorSignals(QObject):
+    progress = Signal(str, int, str)
+    completed = Signal(object)
+    failed = Signal(str)
+
+
+class _InspectorWorker(QRunnable):
+    def __init__(self, inspector):
+        super().__init__()
+        self.inspector = inspector
+        self.signals = _InspectorSignals()
+
+    @Slot()
+    def run(self):
+        try:
+            report = self.inspector.run(
+                lambda name, percent, message: self.signals.progress.emit(
+                    name, percent, message
+                )
+            )
+        except Exception as error:
+            self.signals.failed.emit(type(error).__name__)
+        else:
+            self.signals.completed.emit(report)
+
+
 class SecurityPage(QWidget):
     def __init__(
         self,
@@ -90,7 +127,7 @@ class SecurityPage(QWidget):
         self.manager = manager
         self.authentication = authentication
         self.lock_callback = lock_callback
-        self.hibp_client = hibp_client or HibpClient()
+        self.hibp_client = hibp_client or XposedOrNotClient()
         self.credential_store = credential_store
         self._credential_store_error = None
         if self.credential_store is None:
@@ -102,12 +139,34 @@ class SecurityPage(QWidget):
         self._candidate_key = None
         self._active_worker = None
         self._thread_pool = QThreadPool.globalInstance()
+        self._inspector = None
+        self._inspector_worker = None
+        self._inspector_report = None
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.content_scroll = QScrollArea()
+        self.content_scroll.setObjectName("securityPageScroll")
+        self.content_scroll.setWidgetResizable(True)
+        self.content_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.content_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.content_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self.content_scroll.viewport().setObjectName("securityPageViewport")
+        content = QWidget()
+        content.setObjectName("securityPageContent")
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(24, 20, 24, 20)
+        content_layout.setSpacing(12)
+        self.content_scroll.setWidget(content)
+        layout.addWidget(self.content_scroll, 1)
+
         heading = QLabel("Segurança")
         heading.setObjectName("pageTitle")
-        layout.addWidget(heading)
+        content_layout.addWidget(heading)
 
         status_group = QGroupBox("Estado local de segurança")
         status_layout = QVBoxLayout(status_group)
@@ -134,52 +193,158 @@ class SecurityPage(QWidget):
         actions.addWidget(lock)
         actions.addStretch(1)
         status_layout.addLayout(actions)
-        layout.addWidget(status_group)
+        content_layout.addWidget(status_group)
 
-        self._build_hibp_panel(layout)
-        layout.addStretch(1)
+        self._build_environment_inspector_panel(content_layout)
+        self._build_hibp_panel(content_layout)
+        content_layout.addStretch(1)
         self.refresh()
         self._refresh_hibp_local_state()
 
+    def _build_environment_inspector_panel(self, parent_layout):
+        group = QGroupBox("Environment Inspector")
+        layout = QVBoxLayout(group)
+        explanation = QLabel(
+            "Auditoria somente leitura do ambiente Windows. "
+            "Nenhuma configuração será alterada e nenhuma ação corretiva será aplicada."
+        )
+        explanation.setWordWrap(True)
+        explanation.setObjectName("mutedText")
+        layout.addWidget(explanation)
+
+        self.inspector_status = QLabel("Ambiente não verificado")
+        layout.addWidget(self.inspector_status)
+        self.inspector_progress = QProgressBar()
+        self.inspector_progress.setRange(0, 100)
+        self.inspector_progress.setValue(0)
+        layout.addWidget(self.inspector_progress)
+        self.inspector_current = QLabel("")
+        layout.addWidget(self.inspector_current)
+
+        actions = QHBoxLayout()
+        self.inspector_start = AnimatedButton("Executar análise do ambiente")
+        self.inspector_start.clicked.connect(self.start_environment_inspection)
+        actions.addWidget(self.inspector_start)
+        self.inspector_cancel = AnimatedButton("Cancelar")
+        self.inspector_cancel.clicked.connect(self.cancel_environment_inspection)
+        self.inspector_cancel.setEnabled(False)
+        actions.addWidget(self.inspector_cancel)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+
+        self.inspector_result = QTextEdit()
+        self.inspector_result.setReadOnly(True)
+        self.inspector_result.setMinimumHeight(150)
+        self.inspector_result.setPlaceholderText(
+            "Nenhuma análise foi solicitada."
+        )
+        layout.addWidget(self.inspector_result)
+        parent_layout.addWidget(group)
+
+    def start_environment_inspection(self):
+        if self._inspector_worker is not None:
+            return
+        root = getattr(self.manager, "pasta_cofre", None)
+        from utils.caminhos import get_pasta_cofre
+        if not root:
+            root = get_pasta_cofre()
+        inspector_root = str(__import__("pathlib").Path(root).parent)
+        self._inspector = EnvironmentInspector(
+            root=inspector_root,
+            forticore_version="1.0 Beta",
+        )
+        self._inspector_report = None
+        self._inspector_worker = _InspectorWorker(self._inspector)
+        self._inspector_worker.signals.progress.connect(self._update_inspector_progress)
+        self._inspector_worker.signals.completed.connect(self._finish_environment_inspection)
+        self._inspector_worker.signals.failed.connect(self._fail_environment_inspection)
+        self.inspector_status.setText("Análise em execução")
+        self.inspector_start.setEnabled(False)
+        self.inspector_cancel.setEnabled(True)
+        self.inspector_progress.setValue(0)
+        self._thread_pool.start(self._inspector_worker)
+
+    def cancel_environment_inspection(self):
+        if self._inspector is not None:
+            self._inspector.cancel()
+        self.inspector_status.setText("Cancelamento solicitado")
+        self.inspector_cancel.setEnabled(False)
+
+    def _update_inspector_progress(self, name, percent, message):
+        self.inspector_progress.setValue(percent)
+        self.inspector_current.setText(f"{name}: {message}")
+
+    def _finish_environment_inspection(self, report):
+        self._inspector_report = report
+        self._inspector_worker = None
+        self.inspector_start.setEnabled(True)
+        self.inspector_cancel.setEnabled(False)
+        self.inspector_progress.setValue(100)
+        self.inspector_status.setText(f"Resultado geral: {report.overall_risk.value}")
+        lines = [
+            f"Data: {report.generated_at}",
+            f"Windows: {report.windows_version}",
+            f"FortiCore: {report.forticore_version}",
+            f"Resultado geral: {report.overall_risk.value}",
+            "",
+        ]
+        for item in report.module_results:
+            lines.append(f"[{item.risk.value}] {item.title}")
+            lines.append(item.justification)
+            if item.limitations:
+                lines.append("Limitações: " + " ".join(item.limitations))
+            if item.guidance:
+                lines.append("Orientação: " + " ".join(item.guidance))
+            lines.append("")
+        self.inspector_result.setPlainText("\n".join(lines))
+        answer = QMessageBox.question(
+            self,
+            "Salvar relatório",
+            "Deseja salvar este relatório localmente no FortiCore?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            try:
+                vault_directory = getattr(self.manager, "pasta_cofre", None)
+                if not vault_directory:
+                    from utils.caminhos import get_pasta_cofre
+                    vault_directory = get_pasta_cofre()
+                path = EnvironmentReportManager(vault_directory).save(report)
+                QMessageBox.information(
+                    self,
+                    "Relatório salvo",
+                    f"O relatório foi salvo localmente em:\n{path}",
+                )
+            except ReportStorageError as error:
+                QMessageBox.warning(self, "Falha ao salvar relatório", str(error))
+
+    def _fail_environment_inspection(self, error_name):
+        self._inspector_worker = None
+        self.inspector_start.setEnabled(True)
+        self.inspector_cancel.setEnabled(False)
+        self.inspector_status.setText("Análise inconclusiva")
+        self.inspector_result.setPlainText(
+            "A análise terminou com uma falha controlada "
+            f"({error_name}). Nenhuma configuração foi alterada."
+        )
+
     def _build_hibp_panel(self, parent_layout):
-        self.hibp_group = QGroupBox("Verificação de Exposição de E-mails")
+        self.hibp_group = QGroupBox("Verificação de exposição de e-mails")
         layout = QVBoxLayout(self.hibp_group)
         explanation = QLabel(
-            "Consulta sob demanda à API oficial do Have I Been Pwned. "
-            "A consulta privada por k-anonymity exige um plano HIBP que inclua "
-            "IncludesKAnon (Pro ou superior). O plano e a chave são verificados "
-            "somente após sua solicitação explícita."
+            "Consulta individual, sob demanda, à API pública do XposedOrNot. "
+            "Não é necessária chave de API. O endereço completo é enviado ao "
+            "fornecedor somente após a confirmação explícita deste usuário."
         )
         explanation.setObjectName("mutedText")
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
 
-        key_form = QFormLayout()
-        self.hibp_key_entry = QLineEdit()
-        self.hibp_key_entry.setEchoMode(QLineEdit.EchoMode.Password)
-        self.hibp_key_entry.setPlaceholderText("Chave HIBP de 32 caracteres hexadecimais")
-        self.hibp_key_entry.setAccessibleName("Chave de API HIBP")
-        key_form.addRow("Chave de API:", self.hibp_key_entry)
-        layout.addLayout(key_form)
-
-        key_actions = QHBoxLayout()
-        self.verify_plan_button = AnimatedButton("Validar chave e verificar plano")
-        self.verify_plan_button.setIcon(
-            phosphor_icon("shield-check", COLORS["primary"])
-        )
-        self.verify_plan_button.clicked.connect(self._verify_hibp_plan)
-        key_actions.addWidget(self.verify_plan_button)
-        self.remove_key_button = AnimatedButton("Remover chave salva")
-        self.remove_key_button.setIcon(phosphor_icon("trash", COLORS["muted"]))
-        self.remove_key_button.clicked.connect(self._remove_hibp_key)
-        key_actions.addWidget(self.remove_key_button)
-        key_actions.addStretch(1)
-        layout.addLayout(key_actions)
-
         email_form = QFormLayout()
         self.hibp_email_entry = QLineEdit()
         self.hibp_email_entry.setPlaceholderText("informe um único e-mail para consultar")
-        self.hibp_email_entry.setAccessibleName("E-mail a consultar no HIBP")
+        self.hibp_email_entry.setAccessibleName("E-mail a consultar no XposedOrNot")
         email_form.addRow("Endereço de e-mail:", self.hibp_email_entry)
         layout.addLayout(email_form)
 
@@ -191,22 +356,25 @@ class SecurityPage(QWidget):
         self.check_email_button.clicked.connect(self._confirm_email_check)
         layout.addWidget(self.check_email_button)
 
-        privacy = QLabel(HIBP_PRIVACY_NOTICE)
+        privacy = QLabel(
+            "Privacidade: o endereço normalizado é enviado por HTTPS ao "
+            "XposedOrNot. O FortiCore não envia senhas, não consulta automaticamente "
+            "e-mails armazenados e não mantém histórico desta consulta."
+        )
         privacy.setObjectName("mutedText")
         privacy.setWordWrap(True)
         layout.addWidget(privacy)
         limitation = QLabel(
-            "Somente resultados públicos retornados pelo HIBP são exibidos. "
+            "Somente resultados públicos retornados pelo fornecedor são exibidos. "
             "A ausência de resultados não prova que nunca houve exposição; "
-            "incidentes sensíveis ou removidos podem não aparecer."
+            "dados podem estar ausentes ou desatualizados."
         )
         limitation.setObjectName("mutedText")
         limitation.setWordWrap(True)
         layout.addWidget(limitation)
 
         self.hibp_result = QLabel(
-            "Indisponível até salvar uma chave no cofre seguro do sistema e "
-            "verificar que o plano permite k-anonymity."
+            "Nenhuma consulta realizada. Confirme antes de enviar o endereço."
         )
         self.hibp_result.setObjectName("sectionTitle")
         self.hibp_result.setWordWrap(True)
@@ -216,129 +384,45 @@ class SecurityPage(QWidget):
         self.hibp_timestamp.setObjectName("mutedText")
         layout.addWidget(self.hibp_timestamp)
 
-        source = QPushButton("Fonte: Have I Been Pwned · documentação oficial")
+        source = QPushButton("Fonte: XposedOrNot · documentação oficial")
         source.setIcon(phosphor_icon("arrow-square-out", COLORS["muted"]))
         source.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl(HIBP_API_DOCUMENTATION_URL))
+            lambda: QDesktopServices.openUrl(
+                QUrl("https://xposedornot.com/api_doc")
+            )
         )
         layout.addWidget(source)
-        key_link = QPushButton("Obter chave no site oficial do HIBP")
-        key_link.setIcon(phosphor_icon("arrow-square-out", COLORS["muted"]))
-        key_link.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl(HIBP_API_KEY_URL))
+        manual_link = QPushButton("Consulta manual no Have I Been Pwned")
+        manual_link.setIcon(phosphor_icon("arrow-square-out", COLORS["muted"]))
+        manual_link.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl("https://haveibeenpwned.com/"))
         )
-        layout.addWidget(key_link)
-        plan_link = QPushButton("Consultar planos e requisitos HIBP")
-        plan_link.setIcon(phosphor_icon("arrow-square-out", COLORS["muted"]))
-        plan_link.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl(HIBP_SUBSCRIPTION_URL))
-        )
-        layout.addWidget(plan_link)
+        layout.addWidget(manual_link)
         parent_layout.addWidget(self.hibp_group)
 
     def _refresh_hibp_local_state(self):
         self._subscription_verified = False
-        self.remove_key_button.setEnabled(False)
-        self.check_email_button.setEnabled(False)
-        if self.credential_store is None or not self.credential_store.available():
-            detail = self._credential_store_error or (
-                "Nenhum cofre seguro compatível está disponível. "
-                "A chave não será salva em texto simples."
-            )
-            self.hibp_result.setText(f"Integração indisponível: {detail}")
-            self.verify_plan_button.setEnabled(False)
-            self.hibp_email_entry.setEnabled(False)
-            return
-        self.verify_plan_button.setEnabled(True)
         self.hibp_email_entry.setEnabled(True)
-        try:
-            stored_key = self.credential_store.get()
-        except CredentialStoreUnavailable as error:
-            self.hibp_result.setText(f"Integração indisponível: {error}")
-            self.verify_plan_button.setEnabled(False)
-            self.hibp_email_entry.setEnabled(False)
-            return
-        if stored_key:
-            self.remove_key_button.setEnabled(True)
-            self.hibp_result.setText(
-                "Chave salva no cofre seguro do sistema; o plano ainda não foi "
-                "verificado nesta sessão. Nenhuma consulta foi executada."
-            )
-        else:
-            self.hibp_result.setText(
-                "Indisponível: configure uma chave HIBP e um plano com k-anonymity."
-            )
-
-    def _verify_hibp_plan(self):
-        if self._active_worker is not None:
-            return
-        api_key = self.hibp_key_entry.text().strip()
-        if not api_key and self.credential_store is not None:
-            try:
-                api_key = self.credential_store.get() or ""
-            except CredentialStoreUnavailable as error:
-                self.hibp_result.setText(f"Integração indisponível: {error}")
-                return
-        if not HIBP_API_KEY_PATTERN.fullmatch(api_key):
-            self.hibp_result.setText(
-                "Informe uma chave de API HIBP válida de 32 caracteres hexadecimais."
-            )
-            return
-        answer = QMessageBox.question(
-            self,
-            "Verificar plano HIBP",
-            "Será enviada a chave de API e os metadados de conexão, por HTTPS, "
-            "ao endpoint /subscription/status do HIBP para confirmar se o plano "
-            "inclui k-anonymity. Nenhum e-mail ou senha será enviado nesta etapa. "
-            "Deseja continuar?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            self.hibp_result.setText("Verificação do plano cancelada; nenhuma chamada foi feita.")
-            return
-
-        self._candidate_key = api_key
-        self.hibp_key_entry.clear()
-        self.hibp_result.setText("Verificando o plano HIBP por HTTPS…")
-        self._start_worker(
-            "subscription",
-            lambda: self.hibp_client.verify_subscription(api_key),
+        self.check_email_button.setEnabled(True)
+        self.hibp_result.setText(
+            "Nenhuma consulta realizada. Confirme antes de enviar o endereço."
         )
 
     def _confirm_email_check(self):
         if self._active_worker is not None:
             return
-        if not self._subscription_verified:
-            self.hibp_result.setText(
-                "Verifique primeiro se sua assinatura HIBP permite k-anonymity."
-            )
-            return
-        try:
-            api_key = self.credential_store.get()
-        except CredentialStoreUnavailable as error:
-            self.hibp_result.setText(f"Integração indisponível: {error}")
-            self._subscription_verified = False
-            return
-        if not api_key:
-            self.hibp_result.setText(
-                "Chave HIBP não encontrada no cofre seguro do sistema."
-            )
-            self._subscription_verified = False
-            return
         try:
             email = self.hibp_client.validate_email(self.hibp_email_entry.text())
-        except HibpError as error:
+        except (HibpError, XonError) as error:
             self.hibp_result.setText(str(error))
             return
         answer = QMessageBox.question(
             self,
             "Confirmar consulta de exposição",
-            f"{HIBP_PRIVACY_NOTICE}\n\n"
-            "O HIBP receberá o prefixo SHA-1 de 6 caracteres e poderá observar "
-            "o endereço IP e o User-Agent. O endereço completo não será transmitido. "
-            "Esta verificação é única, não inclui outros e-mails do cofre e não é "
-            "uma verificação de senhas. Deseja consultar este endereço?",
+            "O XposedOrNot receberá o endereço completo por HTTPS e poderá observar "
+            "o endereço IP e metadados de conexão. O FortiCore não envia senhas, "
+            "não consulta automaticamente outros e-mails e não salva esta consulta. "
+            "Deseja consultar este endereço?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -347,124 +431,67 @@ class SecurityPage(QWidget):
             return
         self.hibp_email_entry.clear()
         self.hibp_timestamp.clear()
-        self.hibp_result.setText("Consultando apenas o prefixo de hash por HTTPS…")
+        self.hibp_result.setText("Consultando o XposedOrNot por HTTPS…")
         self._start_worker(
             "email",
-            lambda: self.hibp_client.check_email(email, api_key),
+            lambda: self.hibp_client.check_email(email),
         )
 
     def _start_worker(self, operation: str, action: Callable):
         worker = _HibpWorker(operation, action)
         worker.signals.completed.connect(self._on_hibp_complete)
         self._active_worker = worker
-        self.verify_plan_button.setEnabled(False)
         self.check_email_button.setEnabled(False)
         self._thread_pool.start(worker)
 
     @Slot(str, object, object)
     def _on_hibp_complete(self, operation, result, error):
         self._active_worker = None
-        self.verify_plan_button.setEnabled(
-            self.credential_store is not None and self.credential_store.available()
-        )
         if error is not None:
             self._candidate_key = None
-            if operation == "subscription":
-                self._subscription_verified = False
             self._show_hibp_error(error, operation)
             return
-
-        if operation == "subscription" and isinstance(result, HibpSubscription):
-            try:
-                self.credential_store.save(self._candidate_key)
-            except (CredentialStoreUnavailable, HibpError) as store_error:
-                self._candidate_key = None
-                self._subscription_verified = False
-                self.hibp_result.setText(
-                    f"Plano verificado, mas a chave não foi armazenada: {store_error}"
-                )
-                return
-            self._candidate_key = None
-            self._subscription_verified = True
-            self.remove_key_button.setEnabled(True)
-            self.check_email_button.setEnabled(True)
-            self.hibp_result.setText(
-                f"Plano {result.name} ativo; k-anonymity confirmado pelo HIBP. "
-                f"Válido até {result.subscribed_until}. A chave está no cofre seguro."
-            )
-            return
-
-        if operation == "email" and isinstance(result, HibpBreachResult):
+        if operation == "email" and isinstance(result, (HibpBreachResult, XonBreachResult)):
             self._show_hibp_result(result)
-            self.check_email_button.setEnabled(self._subscription_verified)
+            self.check_email_button.setEnabled(True)
             return
-
-        self._subscription_verified = False
-        self.hibp_result.setText("O HIBP retornou um tipo de resultado inesperado.")
+        self.check_email_button.setEnabled(True)
+        self.hibp_result.setText("O serviço retornou um tipo de resultado inesperado.")
 
     def _show_hibp_error(self, error, operation):
-        must_reverify = operation == "subscription" or (
-            isinstance(error, HibpError)
-            and error.code in {"unauthorized", "plan_unavailable", "subscription_expired"}
-        )
-        if must_reverify:
-            self._subscription_verified = False
-        self.check_email_button.setEnabled(
-            operation == "email" and self._subscription_verified
-        )
+        self.check_email_button.setEnabled(operation == "email")
         if isinstance(error, CredentialStoreUnavailable):
             self.hibp_result.setText(f"Armazenamento seguro indisponível: {error}")
-        elif isinstance(error, HibpError):
+        elif isinstance(error, (HibpError, XonError)):
             self.hibp_result.setText(str(error))
         else:
             self.hibp_result.setText(
-                "Não foi possível concluir a operação com o HIBP."
+                "Não foi possível concluir a operação com o XposedOrNot."
             )
 
-    def _show_hibp_result(self, result: HibpBreachResult):
+    def _show_hibp_result(self, result):
         if result.breach_names:
             names = "\n".join(f"• {name}" for name in result.breach_names)
             self.hibp_result.setText(
-                f"Resultado HIBP: correspondência em {len(result.breach_names)} "
+                f"Resultado XposedOrNot: correspondência em {len(result.breach_names)} "
                 f"registro(s) público(s).\n{names}"
             )
         else:
             self.hibp_result.setText(
-                "Resultado HIBP: nenhuma correspondência pública encontrada para "
-                "este prefixo de e-mail."
+                "Resultado XposedOrNot: nenhum vazamento conhecido foi encontrado "
+                "para este endereço."
             )
         checked_at = result.checked_at.astimezone(timezone.utc)
         self.hibp_timestamp.setText(
-            "Fonte: Have I Been Pwned · consultado em "
+            "Fonte: XposedOrNot · consultado em "
             f"{checked_at.strftime('%Y-%m-%d %H:%M:%S UTC')}"
         )
 
     def _remove_hibp_key(self):
-        if self.credential_store is None:
-            return
-        answer = QMessageBox.question(
-            self,
-            "Remover chave HIBP",
-            "Remover a chave de API do cofre seguro deste sistema? "
-            "Nenhum dado será enviado.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            self.credential_store.delete()
-        except CredentialStoreUnavailable as error:
-            self.hibp_result.setText(f"Não foi possível remover a chave: {error}")
-            return
-        self._subscription_verified = False
-        self._candidate_key = None
-        self.check_email_button.setEnabled(False)
-        self.remove_key_button.setEnabled(False)
         self.hibp_result.setText(
-            "Chave removida do cofre seguro. Integração indisponível até nova configuração."
+            "Esta integração não utiliza chave de API HIBP; "
+            "nenhum dado foi armazenado."
         )
-        self.hibp_timestamp.clear()
 
     def refresh(self):
         unlocked = not self.manager.is_database_locked()

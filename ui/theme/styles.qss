@@ -3,6 +3,36 @@ QMainWindow, QWidget#appRoot {
     color: @TEXT@;
 }
 
+QWidget#settingsPage {
+    background-color: @BACKGROUND@;
+}
+
+QScrollArea {
+    background-color: @BACKGROUND@;
+    border: none;
+}
+
+QAbstractScrollArea {
+    background-color: @BACKGROUND@;
+    color: @TEXT@;
+}
+
+QAbstractScrollArea::viewport {
+    background-color: @BACKGROUND@;
+    border: none;
+}
+
+QScrollArea#imageViewerScroll,
+QWidget#contactEditorViewport,
+QWidget#contactEditorContent,
+QScrollArea#contactEditorScroll,
+QScrollArea#vaultDetailScroll,
+QWidget#vaultDetailViewport,
+QWidget#vaultDetailContent {
+    background-color: @BACKGROUND@;
+    border: none;
+}
+
 QDialog {
     background-color: @BACKGROUND@;
 }
@@ -36,6 +66,31 @@ QWidget#passwordGeneratorViewport,
 QWidget#passwordGeneratorContent {
     background-color: @BACKGROUND@;
     border: none;
+}
+
+QScrollArea#settingsCategoryScroll,
+QWidget#settingsCategoryViewport,
+QWidget#settingsCategoryContent {
+    background-color: @BACKGROUND@;
+    border: none;
+}
+
+QScrollArea#securityPageScroll,
+QWidget#securityPageViewport,
+QWidget#securityPageContent {
+    background-color: @BACKGROUND@;
+    border: none;
+}
+
+QListWidget#settingsCategoryList {
+    background-color: @SURFACE@;
+    border: none;
+    padding: 0;
+}
+
+QListWidget#settingsCategoryList::item {
+    min-height: 24px;
+    padding: 8px 9px;
 }
 
 QLabel#brandName {
@@ -166,6 +221,20 @@ QComboBox:focus, QSpinBox:focus {
 
 QLineEdit:read-only {
     background-color: @ELEVATED@;
+}
+
+QComboBox QAbstractItemView {
+    color: @TEXT@;
+    background-color: @SURFACE@;
+    border: 1px solid @BORDER@;
+    selection-background-color: @SECONDARY@;
+    selection-color: @WHITE@;
+    outline: none;
+}
+
+QComboBox QAbstractItemView::item {
+    min-height: 22px;
+    padding: 5px 8px;
 }
 
 QListWidget, QTableWidget, QTreeWidget {

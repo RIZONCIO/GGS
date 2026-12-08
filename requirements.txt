@@ -11,3 +11,4 @@ pyperclip>=1.8
 qrcode[pil]>=7.4
 ttkbootstrap>=1.10
 tkinterdnd2>=0.3
+zxing-cpp>=2.2,<3

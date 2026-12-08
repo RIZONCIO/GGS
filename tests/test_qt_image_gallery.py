@@ -5,7 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PIL import Image
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox
 from pykeepass import PyKeePass, create_database
@@ -238,6 +238,70 @@ def test_viewer_supports_original_optimized_toggle_and_navigation(
         second, second.custom_properties["gallery_optimized_filename"]
     )
     assert optimized
+
+
+def test_viewer_zoom_is_immediate_fit_resets_and_mouse_wheel_zoom_works(
+    application, tmp_path
+):
+    manager = _disposable_manager(tmp_path)
+    _store_image(manager)
+    viewer = ImageViewerDialog(manager, manager.get_gallery_images())
+    viewer.show()
+    for _attempt in range(50):
+        if not viewer._source_image.isNull():
+            break
+        QTest.qWait(20)
+
+    fitted_size = viewer.image_label.size()
+    viewer.zoom_in_button.click()
+    zoomed_size = viewer.image_label.size()
+    assert zoomed_size.width() > fitted_size.width()
+    assert zoomed_size.height() > fitted_size.height()
+
+    class _WheelEvent:
+        @staticmethod
+        def angleDelta():
+            return QPoint(0, 120)
+
+        @staticmethod
+        def position():
+            return QPoint(120, 100)
+
+        @staticmethod
+        def accept():
+            return None
+
+    viewer.scroll_area.wheelEvent(_WheelEvent())
+    assert viewer.image_label.width() > zoomed_size.width()
+
+    viewer.fit_button.click()
+    assert viewer.image_label.size() == fitted_size
+    viewer.close()
+
+
+def test_viewer_version_toggle_reports_visible_original_and_optimized_states(
+    application, tmp_path
+):
+    manager = _disposable_manager(tmp_path)
+    _store_image(manager)
+    viewer = ImageViewerDialog(manager, manager.get_gallery_images())
+    for _attempt in range(50):
+        if not viewer._source_image.isNull():
+            break
+        QTest.qWait(20)
+
+    assert "versão exibida: otimizada" in viewer.details.text()
+    viewer.version_button.click()
+    for _attempt in range(50):
+        if "versão exibida: original" in viewer.details.text():
+            if not viewer._source_image.isNull():
+                break
+        QTest.qWait(20)
+
+    assert viewer._current_is_original
+    assert viewer.version_button.text() == "Ver otimizada"
+    assert "versão exibida: original" in viewer.details.text()
+    viewer.close()
 
 
 def test_image_import_rejects_invalid_and_oversized_data():

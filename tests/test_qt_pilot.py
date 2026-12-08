@@ -85,6 +85,21 @@ def test_window_resizes_and_navigation_has_accessible_names(application):
     application.processEvents()
 
 
+def test_vault_detail_scroll_viewport_uses_the_shared_dark_background(application):
+    window = MainWindow(config_manager=MemoryConfig())
+    window.show()
+    application.processEvents()
+
+    viewport = window.vault_page.detail_scroll.viewport()
+    rendered = viewport.grab().toImage()
+
+    assert viewport.objectName() == "vaultDetailViewport"
+    assert rendered.pixelColor(5, 5).name().lower() == "#131224"
+    window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+    window.close()
+    application.processEvents()
+
+
 def test_forticore_stylesheet_uses_shared_tokens_without_legacy_identities():
     assert list(VISUAL_STYLES) == ["forticore_sentinel"]
     css = stylesheet_for()

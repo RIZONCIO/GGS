@@ -9,12 +9,25 @@ from PySide6.QtCore import QEvent
 from PySide6.QtTest import QTest
 from PIL import Image
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFileDialog,
+    QMessageBox,
+    QScrollArea,
+    QWidget,
+)
 from pykeepass import PyKeePass, create_database
 
 from core.keepass_manager import KeePassManager
 from ui.qt.phone_catalog_page import PhoneCatalogPage
-from utils.phone_contacts import contact_properties, protected_contact_properties
+from ui.qt.phone_contact_dialogs import ContactEditDialog
+from ui.qt.theme_manager import stylesheet_for
+from utils.phone_contacts import (
+    contact_properties,
+    export_contact_vcards,
+    protected_contact_properties,
+)
 
 
 PASSWORD = "Disposable-Phone-Catalog-Password"
@@ -204,6 +217,8 @@ def test_import_saves_in_responsive_timer_batches(application, tmp_path, monkeyp
     )
     page._import_preview(contacts)
     assert manager.get_contact_entries() == []
+    assert page._import_progress.minimumWidth() >= 440
+    assert "0/2 (0%)" in page._import_progress.labelText()
 
     for _attempt in range(50):
         if page._import_progress is None:
@@ -217,6 +232,73 @@ def test_import_saves_in_responsive_timer_batches(application, tmp_path, monkeyp
         manager.notifications,
     )
     assert page._import_progress is None
+
+
+def test_vcard_export_progress_is_sized_and_reports_completion(
+    application, tmp_path, monkeypatch
+):
+    manager = _disposable_manager(tmp_path)
+    page = PhoneCatalogPage(manager, lambda _value: None)
+    page.show()
+    contacts = [
+        _contact("export-one", first_name="Pessoa Um", phone="+1 555 0111"),
+        _contact("export-two", first_name="Pessoa Dois", phone="+1 555 0112"),
+    ]
+    page.contacts = contacts
+    target = tmp_path / "synthetic-contacts.vcf"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *_args, **_kwargs: (str(target), ""),
+    )
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes,
+    )
+
+    page.export_contacts(".vcf")
+
+    progress = page._export_progress
+    assert progress is not None
+    assert progress.minimumWidth() >= 440
+    assert "0/2 (0%)" in progress.labelText()
+    for _attempt in range(50):
+        if page._export_progress is None:
+            break
+        QTest.qWait(20)
+
+    assert target.read_bytes().decode("utf-8-sig") == export_contact_vcards(contacts)
+    assert page._export_progress is None
+
+
+def test_contact_editor_scroll_and_category_popup_use_shared_dark_styles(application):
+    previous_stylesheet = application.styleSheet()
+    application.setStyleSheet(stylesheet_for())
+    dialog = ContactEditDialog()
+    try:
+        scroll = dialog.findChild(QScrollArea, "contactEditorScroll")
+        content = dialog.findChild(QWidget, "contactEditorContent")
+        assert scroll is not None
+        assert scroll.viewport().objectName() == "contactEditorViewport"
+        assert content is not None
+        dialog.show()
+        application.processEvents()
+        assert scroll.viewport().grab().toImage().pixelColor(5, 5).name().lower() == "#131224"
+        assert content.grab().toImage().pixelColor(5, 5).name().lower() == "#131224"
+        combo = dialog.findChild(QComboBox)
+        combo.showPopup()
+        application.processEvents()
+        assert combo.view().grab().toImage().pixelColor(5, 5).name().lower() == "#1a182e"
+
+        css = stylesheet_for()
+        assert "QWidget#contactEditorContent" in css
+        assert "QComboBox QAbstractItemView" in css
+        assert "#131224" in css
+        assert "#1A182E" in css
+    finally:
+        dialog.close()
+        application.setStyleSheet(previous_stylesheet)
 
 
 def test_qr_sharing_contains_only_explicitly_selected_fields(

@@ -36,6 +36,8 @@ from ui.qt.tutorial_content import get_tutorial_for_page
 from ui.qt.tutorial_manager import TutorialManager
 from ui.qt.tutorial_overlay import TutorialOverlay
 from ui.qt.vault_page import VaultAuthenticationDialog, VaultPage
+from ui.qt.about_page import AboutPage
+from utils.translations import tr, translate_text, translate_widget_tree
 from ui.theme.tokens import COLORS
 from ui.widgets.animated import AnimatedButton, StatusIndicator
 from utils.config_manager import ConfigManager
@@ -145,6 +147,8 @@ class MainWindow(QMainWindow):
         if application is not None:
             application.installEventFilter(self)
         self.apply_runtime_preferences()
+        self.apply_language()
+        QTimer.singleShot(500, self._prompt_environment_inspector)
 
     def _build_ui(self):
         central = QWidget()
@@ -242,14 +246,7 @@ class MainWindow(QMainWindow):
             self._notify,
         )
         self.pages.addWidget(self.settings_page)
-        self.pages.addWidget(
-            MigrationPage(
-                "Sobre",
-                "FortiCore Sentinel 1.0 Beta. Esta é uma versão piloto de migração Qt; "
-                "o lançamento padrão permanece no aplicativo estável até as demais "
-                "páginas e seus fluxos de segurança serem migrados e testados.",
-            )
-        )
+        self.pages.addWidget(AboutPage())
         root.addWidget(self.pages, 1)
         self.setCentralWidget(central)
 
@@ -353,6 +350,7 @@ class MainWindow(QMainWindow):
             tutorial_manager=self.tutorial_manager,
             parent=current_page,
             before_step_callback=self.demo_environment.prepare_step,
+            config_manager=self.config_manager,
         )
         overlay.tutorial_completed.connect(lambda k=page_key: self._on_tutorial_finished(k))
         overlay.tutorial_dismissed.connect(lambda k=page_key: self._on_tutorial_finished(k))
@@ -375,6 +373,49 @@ class MainWindow(QMainWindow):
         self.tutorial_manager.reset_all()
         self.notify_action("Todos os tutoriais interativos foram reiniciados.")
 
+    def _prompt_environment_inspector(self):
+        if self.config_manager.get("environment_inspector_prompted", False):
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Verificar o ambiente")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(
+            "Deseja executar uma análise somente leitura do ambiente Windows?\n\n"
+            "Você pode continuar sem realizar a análise. Neste caso, o ambiente "
+            "será mostrado como não verificado."
+        ))
+        actions = QHBoxLayout()
+        run_button = QPushButton("Executar análise")
+        skip_button = QPushButton("Continuar sem verificar")
+        actions.addWidget(run_button)
+        actions.addWidget(skip_button)
+        layout.addLayout(actions)
+
+        def mark_prompted():
+            if hasattr(self.config_manager, "set"):
+                self.config_manager.set("environment_inspector_prompted", True)
+
+        def run_inspection():
+            mark_prompted()
+            dialog.accept()
+            for index, (key, _label) in enumerate(PAGE_DEFINITIONS):
+                if key == "security":
+                    self.show_page(index)
+                    break
+            self.security_page.start_environment_inspection()
+
+        def skip():
+            mark_prompted()
+            self.security_page.inspector_status.setText("Ambiente não verificado")
+            dialog.reject()
+
+        run_button.clicked.connect(run_inspection)
+        skip_button.clicked.connect(skip)
+        dialog.setModal(False)
+        dialog.resize(520, 180)
+        dialog.show()
+        self._environment_inspector_prompt = dialog
+
 
     def _refresh_vault_indicator(self):
         unlocked = not self.keepass_manager.is_database_locked()
@@ -385,7 +426,10 @@ class MainWindow(QMainWindow):
 
     def _request_credentials(self):
         dialog = VaultAuthenticationDialog(
-            self.authentication, self, self._notify
+            self.authentication,
+            self,
+            self._notify,
+            config_manager=self.config_manager,
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             return dialog.password
@@ -528,6 +572,22 @@ class MainWindow(QMainWindow):
         if application is not None:
             application.removeEventFilter(self)
         event.accept()
+
+    def apply_language(self):
+        page_keys = [item[0] for item in PAGE_DEFINITIONS]
+        for button, key in zip(self.navigation_buttons, page_keys):
+            button.setText(tr(self.config_manager, key, button.text()))
+            button.setAccessibleName(tr(self.config_manager, key, button.accessibleName()))
+        translate_widget_tree(self, self.config_manager)
+        for action in self.menuBar().actions():
+            action.setText(translate_text(self.config_manager, action.text()))
+            for child in action.menu().actions() if action.menu() is not None else []:
+                child.setText(translate_text(self.config_manager, child.text()))
+        self.statusBar().showMessage(
+            tr(self.config_manager, "status_ready", "FortiCore Sentinel pronto.")
+        )
+        if hasattr(self.settings_page, "refresh_language"):
+            self.settings_page.refresh_language()
 
     def apply_runtime_preferences(self):
         application = QApplication.instance()

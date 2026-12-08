@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -36,8 +37,12 @@ class ContactEditDialog(QDialog):
         self.resize(620, 620)
         layout = QVBoxLayout(self)
         scroll = QScrollArea()
+        scroll.setObjectName("contactEditorScroll")
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.viewport().setObjectName("contactEditorViewport")
         content = QWidget()
+        content.setObjectName("contactEditorContent")
         form = QFormLayout(content)
         self.first_name = QLineEdit(self._contact["first_name"])
         self.last_name = QLineEdit(self._contact["last_name"])

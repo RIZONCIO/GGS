@@ -2,7 +2,7 @@
 
 import io
 
-from PySide6.QtCore import QSignalBlocker, Qt, QUrl
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -33,6 +33,7 @@ from core.authentication_service import AuthenticationService
 from ui.assets.icons import phosphor_icon
 from ui.theme.tokens import COLORS
 from ui.widgets import AnimatedButton, MascotEmptyState, MascotWidget, StatusIndicator
+from utils.translations import translate_widget_tree
 from utils.url_handler import normalize_and_validate_url
 
 
@@ -49,11 +50,16 @@ class VaultAuthenticationDialog(QDialog):
     """Collects the existing master password and TOTP without creating a Tk root."""
 
     def __init__(
-        self, authentication: AuthenticationService, parent=None, notify_error=None
+        self,
+        authentication: AuthenticationService,
+        parent=None,
+        notify_error=None,
+        config_manager=None,
     ):
         super().__init__(parent)
         self.authentication = authentication
         self.notify_error = notify_error
+        self.config_manager = config_manager
         self.password = None
         self.first_setup = authentication.is_first_setup()
         self.setWindowTitle("Autenticação — FortiCore Sentinel")
@@ -82,6 +88,28 @@ class VaultAuthenticationDialog(QDialog):
         else:
             form.addRow("Código TOTP:", self.code_entry)
         layout.addLayout(form)
+        self.status_label = QLabel()
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
+        self.captcha_entry = QLineEdit()
+        self.captcha_entry.setPlaceholderText("Resposta do CAPTCHA")
+        self.captcha_label = QLabel()
+        layout.addWidget(self.captcha_label)
+        layout.addWidget(self.captcha_entry)
+        self.recovery_entry = QLineEdit()
+        self.recovery_entry.setPlaceholderText("Chave de recuperação")
+        self.recovery_entry.setEchoMode(QLineEdit.EchoMode.Password)
+        self.recovery_label = QLabel()
+        layout.addWidget(self.recovery_label)
+        layout.addWidget(self.recovery_entry)
+        self.captcha_label.hide()
+        self.captcha_entry.hide()
+        self.recovery_label.hide()
+        self.recovery_entry.hide()
+        self.recovery_confirmation = QCheckBox("Salvei a chave de recuperação em local seguro")
+        self.recovery_confirmation.hide()
+        layout.addWidget(self.recovery_confirmation)
+        self._refresh_security_status()
         layout.addWidget(QLabel("Os dados de autenticação são validados pelo serviço existente."))
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
@@ -94,6 +122,8 @@ class VaultAuthenticationDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.password_entry.setFocus()
+        if self.config_manager is not None:
+            translate_widget_tree(self, self.config_manager)
 
     def _add_totp_setup(self, layout, secret):
         import pyotp
@@ -118,6 +148,41 @@ class VaultAuthenticationDialog(QDialog):
         self.code_entry.setPlaceholderText("Código TOTP de 6 dígitos")
         layout.addWidget(self.code_entry)
 
+    def _refresh_security_status(self):
+        if getattr(self, "first_setup", True):
+            return
+        status = self.authentication.get_authentication_status()
+        if status.fail_closed:
+            text = "Autenticação bloqueada por segurança de integridade ou relógio."
+        elif status.lock_remaining > 0:
+            text = f"Bloqueio ativo. Tempo restante: {status.lock_remaining // 60:02d}:{status.lock_remaining % 60:02d}"
+        elif status.recovery_required:
+            text = "Recuperação obrigatória: informe a chave de recuperação salva separadamente."
+        else:
+            text = f"Tentativas restantes nesta etapa: {status.remaining_attempts}"
+            if status.consecutive_failures >= 3:
+                text += " · CAPTCHA obrigatório"
+        self.status_label.setText(text)
+        if status.captcha_required:
+            question = self.authentication.ensure_captcha()
+            if question:
+                self.captcha_label.setText(question)
+                self.captcha_label.show()
+                self.captcha_entry.show()
+        else:
+            self.captcha_label.hide()
+            self.captcha_entry.hide()
+        if status.recovery_required:
+            self.recovery_label.setText(
+                "Chave de recuperação (ela não altera a senha mestra nem o TOTP):"
+            )
+            self.recovery_label.show()
+            self.recovery_entry.show()
+        else:
+            self.recovery_label.hide()
+            self.recovery_entry.hide()
+        QTimer.singleShot(1000, self._refresh_security_status)
+
     def _authenticate(self):
         try:
             password = self.password_entry.text()
@@ -128,14 +193,44 @@ class VaultAuthenticationDialog(QDialog):
                     self.confirmation_entry.text(),
                     self.code_entry.text(),
                 )
+                key = self.authentication.recovery_key
+                if key:
+                    self.recovery_label.setText(
+                        "Chave de recuperação — guarde-a separadamente:\n" + key
+                    )
+                    self.recovery_label.show()
+                    self.recovery_entry.hide()
+                    self.recovery_confirmation.show()
             else:
-                if not self.authentication.verify_totp(
-                    self.code_entry.text(), activate_session=False
+                status = self.authentication.get_authentication_status()
+                if status.fail_closed:
+                    raise ValueError(status.message)
+                if status.lock_remaining > 0:
+                    raise ValueError(
+                        f"Autenticação bloqueada por mais {status.lock_remaining} segundos."
+                    )
+                if status.recovery_required:
+                    key = self.recovery_entry.text().strip()
+                    if not self.authentication.recover_authentication(key):
+                        raise ValueError(
+                            "Chave de recuperação inválida ou já consumida."
+                        )
+                    status = self.authentication.get_authentication_status()
+                if status.captcha_required:
+                    if not self.captcha_entry.text().strip():
+                        raise ValueError("Resolva o CAPTCHA exibido antes da tentativa.")
+                    if not self.authentication.verify_captcha(
+                        self.captcha_entry.text().strip()
+                    ):
+                        raise ValueError("Resposta do CAPTCHA inválida ou expirada.")
+                if not self.authentication.verify_complete_authentication(
+                    password, self.code_entry.text(), activate_session=True
                 ):
-                    raise ValueError("Código TOTP inválido ou expirado.")
-                if not self.authentication.verify_master_password(password):
+                    if not self.authentication.verify_totp(
+                        self.code_entry.text(), activate_session=False
+                    ):
+                        raise ValueError("Código TOTP inválido ou expirado.")
                     raise ValueError("Senha mestra incorreta.")
-                self.authentication.session_active = True
             self.password = password
             super().accept()
         except (OSError, ValueError) as error:
@@ -687,6 +782,7 @@ class VaultPage(QWidget):
         self.detail_empty.setObjectName("emptyState")
         detail_layout.addWidget(self.detail_empty)
         self.detail_content = QWidget()
+        self.detail_content.setObjectName("vaultDetailContent")
         content_layout = QVBoxLayout(self.detail_content)
         content_layout.setContentsMargins(0, 6, 0, 0)
         content_layout.setSpacing(9)
@@ -753,12 +849,14 @@ class VaultPage(QWidget):
         content_layout.addWidget(self.notes_label)
         content_layout.addStretch(1)
         self.detail_scroll = QScrollArea()
+        self.detail_scroll.setObjectName("vaultDetailScroll")
         self.detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.detail_scroll.setWidgetResizable(True)
         self.detail_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self.detail_scroll.viewport().setAutoFillBackground(False)
+        self.detail_scroll.viewport().setObjectName("vaultDetailViewport")
         self.detail_content.setAutoFillBackground(False)
         self.detail_scroll.setWidget(self.detail_content)
         detail_layout.addWidget(self.detail_scroll, 1)

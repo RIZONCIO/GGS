@@ -152,6 +152,44 @@ def test_settings_apply_theme_mode_font_and_density_without_cross_overwrite(
     window.close()
 
 
+def test_settings_page_uses_shared_palette_and_category_navigation(
+    application, tmp_path
+):
+    window, _config = _create_window(tmp_path)
+    settings = window.settings_page
+
+    assert settings.categories.count() == 5
+    assert [
+        settings.category_list.item(index).text()
+        for index in range(settings.category_list.count())
+    ] == [
+        "Aparência",
+        "Interface",
+        "Notificações",
+        "Efeitos sonoros",
+        "Comportamento",
+    ]
+    assert settings.category_list.item(0).icon().isNull() is False
+    assert settings.category_list.item(0).data(Qt.ItemDataRole.UserRole) == 0
+    assert not any(
+        label.text() == "Paleta FortiCore ativa"
+        for label in settings.findChildren(QLabel)
+    )
+
+    settings.category_list.setCurrentRow(4)
+    assert settings.categories.currentIndex() == 4
+    assert settings.categories.currentWidget().findChild(
+        QLabel, "sectionTitle"
+    ).text() == "Comportamento"
+
+    css = application.styleSheet()
+    assert "#131224" in css
+    assert "#1A182E" in css
+    assert "#8B5CF6" in css
+    assert "QListWidget#settingsCategoryList" in css
+    window.close()
+
+
 def test_settings_persist_size_interface_and_volume_without_overwriting_legacy(
     application, tmp_path
 ):

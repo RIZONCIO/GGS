@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.assets.icons import load_app_icon
+from utils.translations import translate_text, translate_widget_tree
 
 
 class _StartupCheckWorker(QObject):
@@ -136,6 +137,7 @@ class QtStartupSplash(QDialog):
         super().__init__(parent)
         self.results = []
         self.failures = []
+        self.config_manager = config_manager
         self.setWindowTitle("FortiCore Sentinel 1.0 Beta")
         self.setWindowFlags(Qt.WindowType.SplashScreen)
         self.setModal(True)
@@ -173,6 +175,8 @@ class QtStartupSplash(QDialog):
         self.details.setWordWrap(True)
         layout.addWidget(self.details)
 
+        translate_widget_tree(self, config_manager)
+
         self._thread = QThread(self)
         self._worker = _StartupCheckWorker(
             config_manager, keepass_manager, authentication
@@ -190,12 +194,14 @@ class QtStartupSplash(QDialog):
         self.failures = failures
         self.progress.setRange(0, 100)
         self.progress.setValue(100)
-        self.status.setText(
+        status = (
             "Verificações concluídas"
             if not failures
             else f"Verificações concluídas com {len(failures)} alerta(s)"
         )
+        self.status.setText(translate_text(self.config_manager, status))
         self.details.setText("\n".join(results + ([""] + failures if failures else [])))
+        translate_widget_tree(self, self.config_manager)
         QTimer.singleShot(900 if not failures else 1800, self.accept)
 
     def wait_for_checks(self, timeout_ms=5000):

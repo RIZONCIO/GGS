@@ -3,7 +3,7 @@
 import io
 
 from PIL import Image, ImageOps
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QPoint, QRunnable, Qt, QThreadPool, Signal, QSize
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
@@ -15,6 +15,22 @@ from PySide6.QtWidgets import (
 )
 
 from utils.image_processing import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
+
+MAX_DECODED_DIMENSION = 4096
+
+
+class _ZoomScrollArea(QScrollArea):
+    zoomRequested = Signal(float, object)
+
+    def wheelEvent(self, event):
+        steps = event.angleDelta().y() / 120
+        if steps:
+            position = event.position()
+            anchor = position.toPoint() if hasattr(position, "toPoint") else position
+            self.zoomRequested.emit(1.15 ** steps, anchor)
+            event.accept()
+            return
+        super().wheelEvent(event)
 
 
 class _DecodeSignals(QObject):
@@ -67,6 +83,7 @@ class ImageViewerDialog(QDialog):
         self._current_data = None
         self._original_data = None
         self._optimized_data = None
+        self._source_image = QImage()
         self._current_is_original = False
         self._fit_mode = True
         self._zoom = 1.0
@@ -81,13 +98,16 @@ class ImageViewerDialog(QDialog):
         layout.addWidget(self.title)
         self.image_label = QLabel("Carregando imagem...")
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.image_label.setMinimumSize(320, 240)
-        self.scroll_area = QScrollArea()
-        self.scroll_area.setWidgetResizable(True)
+        self.image_label.setMinimumSize(0, 0)
+        self.scroll_area = _ZoomScrollArea()
+        self.scroll_area.setObjectName("imageViewerScroll")
+        self.scroll_area.setWidgetResizable(False)
         self.scroll_area.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.scroll_area.setWidget(self.image_label)
+        self.scroll_area.zoomRequested.connect(self._change_zoom)
         layout.addWidget(self.scroll_area, 1)
         self.details = QLabel()
+        self.details.setObjectName("mutedText")
         self.details.setWordWrap(True)
         layout.addWidget(self.details)
 
@@ -154,10 +174,11 @@ class ImageViewerDialog(QDialog):
             return
         self._current_is_original = False
         self._current_data = self._optimized_data
+        self._source_image = QImage()
         self._fit_mode = True
         self._zoom = 1.0
         self.title.setText(item["title"])
-        self.details.setText(self._details(item))
+        self._update_details()
         self.image_label.setPixmap(QPixmap())
         self.image_label.setText("Carregando imagem...")
         self._set_controls()
@@ -190,18 +211,23 @@ class ImageViewerDialog(QDialog):
         return f"{size / (1024 * 1024):.1f} MiB"
 
     def _decode(self, data, generation):
-        maximum_size = self._target_size()
-        task = _DecodeImageTask(str(generation), data, maximum_size)
+        task = _DecodeImageTask(
+            str(generation),
+            data,
+            (MAX_DECODED_DIMENSION, MAX_DECODED_DIMENSION),
+        )
         self._active_task = task
         task.signals.complete.connect(self._decoded)
         self._pool.start(task)
 
-    def _target_size(self):
-        viewport = self.scroll_area.viewport().size()
-        scale = 1.0 if self._fit_mode else self._zoom
-        width = max(320, int(viewport.width() * scale))
-        height = max(240, int(viewport.height() * scale))
-        return (min(width, 4096), min(height, 4096))
+    def _update_details(self):
+        if not self.images:
+            self.details.clear()
+            return
+        version = "original" if self._current_is_original else "otimizada"
+        self.details.setText(
+            f"{self._details(self._current_item())} · versão exibida: {version}"
+        )
 
     def _decoded(self, token, image, error):
         self._active_task = None
@@ -211,9 +237,56 @@ class ImageViewerDialog(QDialog):
             self.image_label.setPixmap(QPixmap())
             self.image_label.setText(f"Imagem indisponível: {error}")
             return
+        self._source_image = image
+        self._render_current()
+
+    def _render_current(self, anchor=None):
+        if self._source_image.isNull():
+            return
+        old_size = self.image_label.size()
+        old_horizontal = self.scroll_area.horizontalScrollBar().value()
+        old_vertical = self.scroll_area.verticalScrollBar().value()
+        viewport_size = self.scroll_area.viewport().size()
+        if viewport_size.isEmpty():
+            return
+
+        fit_size = self._source_image.size().scaled(
+            viewport_size, Qt.AspectRatioMode.KeepAspectRatio
+        )
+        scale = 1.0 if self._fit_mode else self._zoom
+        target_size = QSize(
+            max(1, round(fit_size.width() * scale)),
+            max(1, round(fit_size.height() * scale)),
+        )
+        if max(target_size.width(), target_size.height()) > MAX_DECODED_DIMENSION:
+            target_size.scale(
+                MAX_DECODED_DIMENSION,
+                MAX_DECODED_DIMENSION,
+                Qt.AspectRatioMode.KeepAspectRatio,
+            )
+        pixmap = QPixmap.fromImage(
+            self._source_image.scaled(
+                target_size,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
         self.image_label.setText("")
-        self.image_label.setPixmap(QPixmap.fromImage(image))
-        self.image_label.resize(image.size())
+        self.image_label.setPixmap(pixmap)
+        self.image_label.resize(pixmap.size())
+
+        if anchor is not None and not old_size.isEmpty():
+            horizontal_ratio = (old_horizontal + anchor.x()) / old_size.width()
+            vertical_ratio = (old_vertical + anchor.y()) / old_size.height()
+            self.scroll_area.horizontalScrollBar().setValue(
+                round(horizontal_ratio * pixmap.width() - anchor.x())
+            )
+            self.scroll_area.verticalScrollBar().setValue(
+                round(vertical_ratio * pixmap.height() - anchor.y())
+            )
+        else:
+            self.scroll_area.horizontalScrollBar().setValue(old_horizontal)
+            self.scroll_area.verticalScrollBar().setValue(old_vertical)
 
     def _toggle_version(self):
         if self._current_data is None:
@@ -228,6 +301,10 @@ class ImageViewerDialog(QDialog):
         self.version_button.setText(
             "Ver otimizada" if self._current_is_original else "Ver original"
         )
+        self._update_details()
+        self._source_image = QImage()
+        self.image_label.setPixmap(QPixmap())
+        self.image_label.setText("Carregando versão...")
         self._generation += 1
         self._decode(self._current_data, self._generation)
 
@@ -249,22 +326,17 @@ class ImageViewerDialog(QDialog):
     def _change_zoom(self, multiplier):
         self._fit_mode = False
         self._zoom = min(4.0, max(0.25, self._zoom * multiplier))
-        if self._current_data is not None:
-            self._generation += 1
-            self._decode(self._current_data, self._generation)
+        self._render_current()
 
     def _fit(self):
         self._fit_mode = True
         self._zoom = 1.0
-        if self._current_data is not None:
-            self._generation += 1
-            self._decode(self._current_data, self._generation)
+        self._render_current()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self._fit_mode and self._current_data is not None:
-            self._generation += 1
-            self._decode(self._current_data, self._generation)
+        if not self._source_image.isNull():
+            self._render_current()
 
     def clear_sensitive_data(self, reject=True):
         self._generation += 1
@@ -272,6 +344,7 @@ class ImageViewerDialog(QDialog):
         self._current_data = None
         self._original_data = None
         self._optimized_data = None
+        self._source_image = QImage()
         self.images.clear()
         self.image_label.setPixmap(QPixmap())
         self.image_label.clear()

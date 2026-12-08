@@ -10,6 +10,7 @@ from typing import Any, Dict
 from utils.caminhos import get_pasta_cofre
 
 DEFAULT_CONFIG: Dict[str, Any] = {
+    "language": "pt-BR",
     # 1. Aparência
     "theme": "w7_light",                # "w7_light" ou "w7_dark"
     "visual_style": "aero_glass",       # "aero_glass", "frutiger_aero", "windows_7_basic", "windows_classic"
@@ -39,6 +40,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "auto_lock_minutes": 15,            # 0 (desativado), 5, 15, 30
     "lock_on_minimize": False,          # Trancar cofre ao minimizar
     "clear_search_on_close": True,      # Limpar busca ao fechar ou alternar
+    "environment_inspector_prompted": False,
 }
 
 
@@ -100,6 +102,8 @@ class ConfigManager:
 
     @staticmethod
     def _is_valid_value(key: str, value: Any) -> bool:
+        if key == "language":
+            return value in ("pt-BR", "pt-PT", "en", "es", "ru")
         if key == "theme":
             return value in ("w7_light", "w7_dark")
         if key == "visual_style":

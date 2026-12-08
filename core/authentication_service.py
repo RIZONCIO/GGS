@@ -137,6 +137,19 @@ class AuthenticationService:
         self.password_path = os.path.join(self.vault_directory, "senha_mestre.txt")
         self.password_backup_path = self.password_path + ".bak"
         self.session_active = False
+        from core.authentication_guard import AuthenticationGuard
+
+        self.guard = AuthenticationGuard(
+            self.vault_directory,
+            self.verify_master_password_unguarded,
+            self.verify_totp,
+        )
+        self.recovery_key = None
+
+    def verify_master_password_unguarded(self, password: str) -> bool:
+        return verify_master_password(
+            password, self.password_path, self.password_backup_path
+        )
 
     def is_first_setup(self) -> bool:
         return is_first_setup(self.config_path, self.database_path)
@@ -181,9 +194,46 @@ class AuthenticationService:
         return verified
 
     def verify_master_password(self, password: str) -> bool:
-        return verify_master_password(
-            password, self.password_path, self.password_backup_path
-        )
+        return self.guard.verify_password(password)
+
+    def get_authentication_status(self):
+        return self.guard.status()
+
+    def ensure_captcha(self):
+        return self.guard.ensure_captcha()
+
+    def verify_captcha(self, answer: str) -> bool:
+        return self.guard.verify_captcha(answer)
+
+    def generate_pow_challenge(self):
+        return self.guard.generate_pow()
+
+    def verify_pow_solution(self, challenge: str, nonce: str) -> bool:
+        return self.guard.verify_pow(challenge, nonce)
+
+    def verify_complete_authentication(
+        self, password: str, totp_code: str, activate_session: bool = True
+    ) -> bool:
+        status = self.guard.status()
+        if not status.allowed:
+            return False
+        if not self.verify_totp(totp_code, activate_session=False):
+            return False
+        if not self.guard.verify_password(password):
+            return False
+        if activate_session:
+            self.session_active = True
+        return True
+
+    def generate_recovery_key(self) -> str:
+        self.recovery_key = self.guard.generate_recovery_key()
+        return self.recovery_key
+
+    def recovery_key_status(self) -> str:
+        return self.guard.recovery_key_status()
+
+    def recover_authentication(self, key: str) -> bool:
+        return self.guard.recover(key)
 
     def configure_vault(
         self, vault_name: str, password: str, confirmation: str, code: str
@@ -204,6 +254,8 @@ class AuthenticationService:
             vault_name.strip(),
             hash_master_password(password),
         )
+        if self.guard.recovery_key_status() == "missing":
+            self.generate_recovery_key()
         self.session_active = True
 
     def update_master_password_hash(self, password: str) -> None:

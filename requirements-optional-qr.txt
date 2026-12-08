@@ -1,2 +1,0 @@
-# Optional offline QR image decoding for explicitly selected contact QR images.
-zxing-cpp>=2.2,<3

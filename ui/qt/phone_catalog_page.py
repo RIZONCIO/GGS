@@ -65,9 +65,18 @@ class PhoneCatalogPage(QWidget):
         self._import_failed = 0
         self._import_cancelled = False
         self._import_unprocessed = 0
+        self._import_total = 0
         self._import_timer = QTimer(self)
         self._import_timer.setSingleShot(True)
         self._import_timer.timeout.connect(self._save_next_imported_contact)
+        self._export_queue = deque()
+        self._export_progress = None
+        self._export_destination = None
+        self._export_total = 0
+        self._export_processed = 0
+        self._export_timer = QTimer(self)
+        self._export_timer.setSingleShot(True)
+        self._export_timer.timeout.connect(self._export_next_vcard)
         self._build_ui()
         self.refresh()
 
@@ -389,17 +398,15 @@ class PhoneCatalogPage(QWidget):
         self._import_cancelled = False
         self._import_unprocessed = 0
         self._import_progress = QProgressDialog(
-            "Salvando contatos no cofre KeePass...",
-            None,
-            0,
-            len(self._import_queue),
-            self,
+            self
         )
-        self._import_progress.setWindowTitle("Importando contatos")
-        self._import_progress.setWindowModality(Qt.WindowModality.WindowModal)
-        self._import_progress.setMinimumDuration(0)
-        self._import_progress.setAutoClose(False)
-        self._import_progress.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+        self._import_total = len(self._import_queue)
+        self._configure_progress_dialog(
+            self._import_progress,
+            "Importando contatos",
+            self._progress_text("Salvando contatos no cofre KeePass", 0, self._import_total),
+            self._import_total,
+        )
         self._import_progress.show()
         self._import_timer.start(0)
 
@@ -435,8 +442,14 @@ class PhoneCatalogPage(QWidget):
             self._import_saved += 1
         else:
             self._import_failed += 1
-        self._import_progress.setValue(
-            self._import_saved + self._import_failed
+        processed = self._import_saved + self._import_failed
+        self._import_progress.setValue(processed)
+        self._import_progress.setLabelText(
+            self._progress_text(
+                "Salvando contatos no cofre KeePass",
+                processed,
+                self._import_total,
+            )
         )
         self._import_timer.start(0)
 
@@ -461,6 +474,7 @@ class PhoneCatalogPage(QWidget):
             result += f", {remaining} não processado(s) após cancelamento."
         else:
             result += "."
+        self._import_total = 0
         self._notify(result, "notification")
 
     def export_contacts(self, extension):
@@ -487,16 +501,125 @@ class PhoneCatalogPage(QWidget):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        contacts = list(self.contacts)
+        if extension == ".vcf":
+            self._begin_vcard_export(path, contacts)
+            return
         try:
-            contacts = self.contacts
-            output = (
-                export_contact_vcards(contacts)
-                if extension == ".vcf"
-                else export_contact_csv(contacts)
-            )
+            output = export_contact_csv(contacts)
             with open(path, "w", encoding="utf-8-sig", newline="") as destination:
                 destination.write(output)
+        except (OSError, UnicodeError, ValueError) as error:
+            self._show_error("Falha na exportação", str(error))
+            return
+        self._notify("Contatos exportados. Proteja o arquivo gerado.", "notification")
+
+    @staticmethod
+    def _progress_text(action, completed, total):
+        percentage = int(completed * 100 / total) if total else 100
+        return f"{action}: {completed}/{total} ({percentage}%)."
+
+    @staticmethod
+    def _configure_progress_dialog(progress, title, label_text, maximum):
+        label = QLabel(label_text)
+        label.setWordWrap(True)
+        label.setMinimumWidth(390)
+        progress.setWindowTitle(title)
+        progress.setLabel(label)
+        progress.setRange(0, maximum)
+        progress.setCancelButton(None)
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.setMinimumWidth(440)
+        progress.setMinimumHeight(130)
+        progress.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+
+    def _begin_vcard_export(self, path, contacts):
+        if not contacts:
+            try:
+                with open(path, "w", encoding="utf-8-sig", newline=""):
+                    pass
+            except OSError as error:
+                self._show_error("Falha na exportação", str(error))
+                return
+            self._notify("Contatos exportados. Proteja o arquivo gerado.", "notification")
+            return
+        try:
+            self._export_destination = open(
+                path, "w", encoding="utf-8-sig", newline=""
+            )
         except OSError as error:
+            self._show_error("Falha na exportação", str(error))
+            return
+
+        self._export_queue = deque(contacts)
+        self._export_total = len(self._export_queue)
+        self._export_processed = 0
+        self._export_progress = QProgressDialog(self)
+        self._configure_progress_dialog(
+            self._export_progress,
+            "Exportando contatos",
+            self._progress_text("Exportando arquivos vCard", 0, self._export_total),
+            self._export_total,
+        )
+        self._export_progress.show()
+        self.export_vcf_button.setEnabled(False)
+        self.export_csv_button.setEnabled(False)
+        self._export_timer.start(0)
+
+    def _export_next_vcard(self):
+        if self._export_progress is None:
+            return
+        if not self._vault_unlocked():
+            self._finish_vcard_export(
+                RuntimeError("O cofre foi bloqueado antes de concluir a exportação.")
+            )
+            return
+        if not self._export_queue:
+            self._finish_vcard_export()
+            return
+
+        contact = self._export_queue.popleft()
+        try:
+            self._export_destination.write(export_contact_vcards([contact]))
+        except (OSError, UnicodeError, ValueError) as error:
+            self._finish_vcard_export(error)
+            return
+
+        self._export_processed += 1
+        self._export_progress.setValue(self._export_processed)
+        self._export_progress.setLabelText(
+            self._progress_text(
+                "Exportando arquivos vCard",
+                self._export_processed,
+                self._export_total,
+            )
+        )
+        self._export_timer.start(0)
+
+    def _finish_vcard_export(self, error=None):
+        self._export_timer.stop()
+        destination = self._export_destination
+        self._export_destination = None
+        if destination is not None:
+            try:
+                destination.close()
+            except OSError as close_error:
+                error = error or close_error
+
+        progress = self._export_progress
+        self._export_progress = None
+        if progress is not None:
+            progress.close()
+            progress.deleteLater()
+        self._export_queue.clear()
+        self._export_total = 0
+        self._export_processed = 0
+        self.export_vcf_button.setEnabled(self._vault_unlocked())
+        self.export_csv_button.setEnabled(self._vault_unlocked())
+        if error is not None:
             self._show_error("Falha na exportação", str(error))
             return
         self._notify("Contatos exportados. Proteja o arquivo gerado.", "notification")

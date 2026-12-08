@@ -24,6 +24,7 @@ from ui.qt.tutorial_content import TutorialStep
 from ui.qt.tutorial_manager import TutorialManager
 from ui.theme.tokens import COLORS
 from ui.widgets.mascot_widget import MascotWidget
+from utils.translations import translate_text
 
 
 class TutorialCard(QFrame):
@@ -37,8 +38,13 @@ class TutorialCard(QFrame):
     DEFAULT_WIDTH = 420
     MIN_WIDTH = 260
 
-    def __init__(self, parent: Optional[QWidget] = None):
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        config_manager=None,
+    ):
         super().__init__(parent)
+        self.config_manager = config_manager
         self.setObjectName("tutorialCard")
         self.setFixedWidth(self.DEFAULT_WIDTH)
         self.setStyleSheet(
@@ -195,13 +201,26 @@ class TutorialCard(QFrame):
         """Updates the card presentation for the current tutorial step."""
         resolved_mascot = mascot_key or step.mascot_key or "professor"
         self.mascot_widget.set_mascot(resolved_mascot)
-        self.title_label.setText(step.title)
-        self.progress_label.setText(f"Passo {current_index + 1} de {total_steps}")
+        self.title_label.setText(
+            translate_text(self.config_manager, step.title)
+            if getattr(self, "config_manager", None) is not None
+            else step.title
+        )
+        progress = f"Passo {current_index + 1} de {total_steps}"
+        self.progress_label.setText(
+            translate_text(self.config_manager, progress)
+            if getattr(self, "config_manager", None) is not None
+            else progress
+        )
 
         text = step.content
         if is_fallback and step.fallback_text:
             text = f"{text}\n\n(Elemento alternativo: {step.fallback_text})"
-        self.content_label.setText(text)
+        self.content_label.setText(
+            translate_text(self.config_manager, text)
+            if getattr(self, "config_manager", None) is not None
+            else text
+        )
 
         self.prev_button.setVisible(current_index > 0)
         if current_index >= total_steps - 1:
@@ -231,6 +250,7 @@ class TutorialOverlay(QWidget):
         tutorial_manager: Optional[TutorialManager] = None,
         parent: Optional[QWidget] = None,
         before_step_callback: Optional[Callable[[TutorialStep], None]] = None,
+        config_manager=None,
     ):
         anchor = parent or page_widget
         super().__init__(anchor)
@@ -239,12 +259,13 @@ class TutorialOverlay(QWidget):
         self.page_key = page_key
         self.tutorial_manager = tutorial_manager or TutorialManager.get_instance()
         self.before_step_callback = before_step_callback
+        self.config_manager = config_manager
         self.current_index = 0
 
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
-        self.card = TutorialCard(self)
+        self.card = TutorialCard(self, config_manager=config_manager)
         self.card.next_requested.connect(self.next_step)
         self.card.prev_requested.connect(self.prev_step)
         self.card.skip_requested.connect(self.skip_tutorial)
